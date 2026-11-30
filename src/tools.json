@@ -1,0 +1,819 @@
+[
+  {
+    "name": "epaper_get_capabilities",
+    "description": "Show supported tools for the discovered CrossPoint reader.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_get_status",
+    "description": "Read the CrossPoint firmware version, model and Wi-Fi status in File Transfer mode.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_files",
+    "description": "Find books across the entire SD card by default. Follow next_cursor until it is null, including pages with no books. Use returned device_path for other tools.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "const": "books"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "sd",
+            "books_folder"
+          ]
+        },
+        "subpath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "category"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_get_file_info",
+    "description": "Check the existence and size of a book over Wi-Fi.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "const": "books"
+        },
+        "rel_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "category"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_upload_ebook",
+    "description": "Upload a new book over Wi-Fi and verify its source and SD copy match.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_subdir": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "overwrite": {
+          "type": "boolean",
+          "const": false
+        },
+        "open_after": {
+          "type": "boolean",
+          "const": false
+        },
+        "transport": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "wifi"
+          ]
+        }
+      },
+      "required": [
+        "local_path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_discover_devices",
+    "description": "Find reachable CrossPoint readers via mDNS and return setup steps if none are found.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_select_device",
+    "description": "Select an mDNS-discovered reader by stable device ID.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "device_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_set_device_alias",
+    "description": "Save a local nickname for the selected reader.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "alias"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_download_ebook",
+    "description": "Download a reader book to the configured export directory without overwriting.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "rel_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "output_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_organize_library",
+    "description": "Preview one SD operation. Use the returned device_path for an existing book. Show the exact paths and any reading-data warning to the user before applying.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "mkdir",
+            "move",
+            "rename",
+            "delete"
+          ]
+        },
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "new_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_apply_library_plan",
+    "description": "Apply one library preview only after the user explicitly approves its paths and any reading-data warning. Never infer confirmation.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "plan_id",
+        "confirmed"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_get_settings",
+    "description": "Read supported non-secret settings, current values and options.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_update_settings",
+    "description": "Preview or apply non-secret reader settings and verify each value.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "sleepTimeoutMinutes",
+              "refreshFrequency",
+              "screenInverted",
+              "fontFamily",
+              "fontSize",
+              "lineHeight",
+              "wordSpacing",
+              "characterSpacing",
+              "screenMargin",
+              "paragraphAlignment",
+              "embeddedStyle",
+              "focusReadingEnabled",
+              "hyphenationEnabled",
+              "orientation",
+              "extraParagraphSpacing",
+              "paragraphIndentSpaces",
+              "textAntiAliasing",
+              "imageRendering",
+              "readerMenuStyle",
+              "statusBarChapterPageCount",
+              "statusBarBookProgressPercentage",
+              "statusBarProgressBar",
+              "statusBarProgressBarThickness",
+              "statusBarTitle",
+              "statusBarBattery",
+              "xtcStatusBarMode",
+              "statusBarClock",
+              "clockFormat"
+            ]
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              }
+            ]
+          }
+        },
+        "baseline": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "sleepTimeoutMinutes",
+              "refreshFrequency",
+              "screenInverted",
+              "fontFamily",
+              "fontSize",
+              "lineHeight",
+              "wordSpacing",
+              "characterSpacing",
+              "screenMargin",
+              "paragraphAlignment",
+              "embeddedStyle",
+              "focusReadingEnabled",
+              "hyphenationEnabled",
+              "orientation",
+              "extraParagraphSpacing",
+              "paragraphIndentSpaces",
+              "textAntiAliasing",
+              "imageRendering",
+              "readerMenuStyle",
+              "statusBarChapterPageCount",
+              "statusBarBookProgressPercentage",
+              "statusBarProgressBar",
+              "statusBarProgressBarThickness",
+              "statusBarTitle",
+              "statusBarBattery",
+              "xtcStatusBarMode",
+              "statusBarClock",
+              "clockFormat"
+            ]
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              }
+            ]
+          }
+        },
+        "preview": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_reading_profile_list",
+    "description": "List reading profiles saved on this computer.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_reading_profile_save",
+    "description": "Save selected reading settings as a local profile and optionally export JSON.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,63}$"
+        },
+        "keys": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "sleepTimeoutMinutes",
+              "refreshFrequency",
+              "screenInverted",
+              "fontFamily",
+              "fontSize",
+              "lineHeight",
+              "wordSpacing",
+              "characterSpacing",
+              "screenMargin",
+              "paragraphAlignment",
+              "embeddedStyle",
+              "focusReadingEnabled",
+              "hyphenationEnabled",
+              "orientation",
+              "extraParagraphSpacing",
+              "paragraphIndentSpaces",
+              "textAntiAliasing",
+              "imageRendering",
+              "readerMenuStyle",
+              "statusBarChapterPageCount",
+              "statusBarBookProgressPercentage",
+              "statusBarProgressBar",
+              "statusBarProgressBarThickness",
+              "statusBarTitle",
+              "statusBarBattery",
+              "xtcStatusBarMode",
+              "statusBarClock",
+              "clockFormat"
+            ]
+          }
+        },
+        "export_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_reading_profile_apply",
+    "description": "Preview or apply a locally saved reading profile.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,63}$"
+        },
+        "preview": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_build_font",
+    "description": "Convert local TTF or OTF fonts to CrossPoint .cpfont files in the export folder without a reader.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "font_family_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,31}$",
+          "description": "Use letters, digits, underscores or hyphens"
+        },
+        "sizes": {
+          "description": "Defaults to 12, 14, 16 and 18 pt",
+          "minItems": 1,
+          "maxItems": 6,
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 32
+          }
+        },
+        "coverage": {
+          "description": "CrossPoint presets such as reading, cjk-sc, cjk-tc or cjk-jp, or a hexadecimal range",
+          "minItems": 1,
+          "maxItems": 12,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          }
+        },
+        "bold_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "italic_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bolditalic_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "local_path",
+        "font_family_name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_fonts",
+    "description": "List font families, point sizes and files registered on the reader.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_install_font",
+    "description": "Install a local TTF, OTF or .cpfont font on a CrossPoint 2.0.0 X3. Standard fonts are converted locally before uploading. Existing files are preserved.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "font_family_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,31}$",
+          "description": "Use letters, digits, underscores or hyphens"
+        },
+        "sizes": {
+          "description": "Defaults to 12, 14, 16 and 18 pt",
+          "minItems": 1,
+          "maxItems": 6,
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 32
+          }
+        },
+        "coverage": {
+          "description": "CrossPoint presets such as reading, cjk-sc, cjk-tc or cjk-jp, or a hexadecimal range",
+          "minItems": 1,
+          "maxItems": 12,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          }
+        },
+        "bold_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "italic_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bolditalic_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activate_now": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "local_path",
+        "font_family_name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_set_sleep_image",
+    "description": "Preview or install a fixed sleep image on CrossPoint 2.0.0 X3. Replacement backs up the original.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fit": {
+          "default": "contain",
+          "type": "string",
+          "enum": [
+            "cover",
+            "contain"
+          ]
+        },
+        "orientation": {
+          "default": "portrait",
+          "type": "string",
+          "enum": [
+            "portrait",
+            "landscape"
+          ]
+        },
+        "preview": {
+          "default": true,
+          "type": "boolean"
+        },
+        "replace": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "local_path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
+]

@@ -1,0 +1,5 @@
+/target/
+/mcp-files/
+/mcp.json
+/mcp.local.json
+.DS_Store

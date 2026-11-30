@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "crosspoint-reader-mcp": {
+      "command": "/absolute/path/to/crosspoint-reader-mcp/target/release/crosspoint-reader-mcp",
+      "env": {
+        "CROSSPIONT_TRANSPORT": "wifi",
+        "CROSSPIONT_UPLOAD_ROOTS": "/absolute/path/to/crosspoint-reader-mcp/mcp-files/uploads",
+        "CROSSPIONT_EXPORT_ROOT": "/absolute/path/to/crosspoint-reader-mcp/mcp-files/exports",
+        "CROSSPIONT_STATE_DIR": "/absolute/path/to/crosspoint-reader-mcp/mcp-files/state"
+      }
+    }
+  }
+}
