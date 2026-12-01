@@ -7,6 +7,8 @@ license = "MIT"
 
 [dependencies]
 bytes = "1"
+crc32fast = "1"
+flate2 = "1"
 futures-util = "0.3"
 freetype-rs = { version = "0.38", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

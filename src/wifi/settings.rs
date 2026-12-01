@@ -50,8 +50,9 @@ pub(super) struct Setting {
 }
 
 impl Setting {
-    fn valid(&self, internal: bool) -> bool {
-        (PUBLIC.contains(&self.key.as_str()) || internal && self.key == "sleepScreen")
+    pub(super) fn valid(&self, internal: bool) -> bool {
+        (PUBLIC.contains(&self.key.as_str())
+            || internal && matches!(self.key.as_str(), "sleepScreen" | "dictionaryName"))
             && match &self.kind {
                 Kind::Toggle => matches!(self.value, 0 | 1),
                 Kind::Enum { options } => options.len() <= 512,
@@ -69,6 +70,17 @@ impl Setting {
                 })
                 .map(|v| json!(v)),
             Kind::Value { .. } => Some(json!(self.value)),
+        }
+    }
+
+    pub(super) fn enum_matches(&self, value: &str) -> usize {
+        match &self.kind {
+            Kind::Enum { options } => options
+                .iter()
+                .skip(1)
+                .filter(|v| v.eq_ignore_ascii_case(value))
+                .count(),
+            _ => 0,
         }
     }
 
@@ -90,6 +102,11 @@ impl Setting {
 
 pub(super) fn sleep_mode(s: &Setting) -> bool {
     s.key == "sleepScreen" && matches!(&s.kind, Kind::Enum{options} if options.len() == 9)
+}
+
+pub(super) fn ink_sleep_mode(s: &Setting) -> bool {
+    s.key == "sleepScreen"
+        && matches!(&s.kind, Kind::Enum{options} if (11..=13).contains(&options.len()))
 }
 
 pub(super) fn snapshot(settings: &[Setting]) -> Value {

@@ -140,6 +140,10 @@ struct State {
     writes: Vec<String>,
     lose_reply: bool,
     corrupt_download: bool,
+    deny_saved_data: bool,
+    crossink: bool,
+    networks: Vec<Value>,
+    servers: Vec<Value>,
 }
 
 impl State {
@@ -168,10 +172,20 @@ impl State {
             .into_iter()
             .map(|(name, b)| (name.into(), b.to_vec()))
             .collect(),
-            settings: json!({"fontFamily":0,"fontSize":0,"screenInverted":0,"sleepScreen":0}),
+            settings: json!({"fontFamily":0,"fontSize":0,"screenInverted":0,"sleepScreen":0,"dictionaryName":0}),
             writes: Vec::new(),
             lose_reply: false,
             corrupt_download: false,
+            deny_saved_data: false,
+            crossink: false,
+            networks: vec![
+                json!({"ssid":"Home","hasPassword":true,"isLastConnected":true,"password":"network-test-secret"}),
+            ],
+            servers: vec![
+                json!({"name":"Library","url":"https://books.example/opds?token=query-test-secret",
+                "username":"reader","hasPassword":true,"password":"opds-test-secret",
+                "headers":[{"name":"Authorization","hasValue":true,"value":"header-test-secret"}]}),
+            ],
         }
     }
 
@@ -186,12 +200,17 @@ impl State {
                     json!({"firmwareFamily":"crosspoint","version":"2.0.0","device":"X3","mode":"STA","deviceId":self.id,"rssi":-53}),
                 )
             }
+            ("GET", "/api/status-bars") if self.crossink => json(json!({"layouts":[]})),
             ("GET", "/api/files") => {
                 let path = path.unwrap();
                 if path == "/不可访问" {
                     return empty(403);
                 }
-                assert!(!matches!(path.as_str(), "/.crosspoint" | "/XTCache"));
+                if !self.crossink {
+                    assert!(!matches!(path.as_str(), "/.crosspoint" | "/XTCache"));
+                } else if self.deny_saved_data && path.starts_with("/.") {
+                    return empty(403);
+                }
                 let entries: Vec<_> = self
                     .folders
                     .iter()
@@ -204,7 +223,11 @@ impl State {
                 json(Value::Array(entries))
             }
             ("GET", "/download") => {
-                let Some(bytes) = self.files.get(&path.unwrap()) else {
+                let path = path.unwrap();
+                if self.deny_saved_data && path.starts_with("/.crosspoint/") {
+                    return empty(403);
+                }
+                let Some(bytes) = self.files.get(&path) else {
                     return empty(404);
                 };
                 let mut bytes = bytes.clone();
@@ -219,14 +242,32 @@ impl State {
                 } else {
                     ["20 pt", "24 pt"]
                 };
-                json(json!([
+                let mut settings = json!([
                     {"key":"fontFamily","name":"Font","value":self.settings["fontFamily"],"type":"enum","options":["Built-in","Fixture"]},
                     {"key":"fontSize","name":"Size","value":self.settings["fontSize"],"type":"enum","options":sizes},
                     {"key":"screenInverted","name":"Invert","value":self.settings["screenInverted"],"type":"toggle"},
                     {"key":"koPassword","name":"Password","value":1,"type":"toggle"},
                     {"key":"sleepScreen","name":"Sleep","value":self.settings["sleepScreen"],"type":"enum",
                         "options":["0","1","2","3","4","5","6","7","8"]}
-                ]))
+                ]);
+                if self.crossink {
+                    settings[4]["options"] =
+                        json!((0..13).map(|mode| mode.to_string()).collect::<Vec<_>>());
+                    return json(settings);
+                }
+                let mut dictionaries = vec!["None".to_owned()];
+                for path in self
+                    .files
+                    .keys()
+                    .filter(|path| path.starts_with("/dictionaries/") && path.ends_with(".idx"))
+                {
+                    dictionaries.push(basename(parent(path)).to_owned());
+                }
+                if dictionaries.len() > 1 {
+                    settings.as_array_mut().unwrap().push(json!({"key":"dictionaryName","name":"Dictionary",
+                        "value":self.settings["dictionaryName"],"type":"enum","options":dictionaries}));
+                }
+                json(settings)
             }
             ("POST", "/api/settings") => {
                 let values: Value = serde_json::from_slice(&req.body).unwrap();
@@ -235,6 +276,67 @@ impl State {
                     self.settings[key] = value.clone();
                 }
                 self.writes.push(values.to_string());
+                if self.lose_reply {
+                    return None;
+                }
+                empty(200)
+            }
+            ("GET", route @ ("/api/wifi" | "/api/opds")) => {
+                let records = if route == "/api/wifi" {
+                    &self.networks
+                } else {
+                    &self.servers
+                };
+                json(json!(
+                    records
+                        .iter()
+                        .enumerate()
+                        .map(|(index, record)| {
+                            let mut record = record.clone();
+                            record["index"] = json!(index);
+                            record
+                        })
+                        .collect::<Vec<_>>()
+                ))
+            }
+            (
+                "POST",
+                route @ ("/api/wifi" | "/api/opds" | "/api/wifi/delete" | "/api/opds/delete"),
+            ) => {
+                let is_wifi = route.contains("wifi");
+                let records = if is_wifi {
+                    &mut self.networks
+                } else {
+                    &mut self.servers
+                };
+                let mut write: Value = serde_json::from_slice(&req.body).unwrap();
+                let index = write
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("index")
+                    .and_then(|v| v.as_u64());
+                if route.ends_with("/delete") {
+                    records.remove(index.unwrap() as usize);
+                } else {
+                    let password = write["password"].as_str().is_some_and(|s| !s.is_empty());
+                    if let Some(index) = index {
+                        let previous = &mut records[index as usize];
+                        if write.get("password").is_some() {
+                            write["hasPassword"] = json!(password);
+                        }
+                        previous
+                            .as_object_mut()
+                            .unwrap()
+                            .extend(write.as_object_mut().unwrap().clone());
+                    } else {
+                        write["hasPassword"] = json!(password);
+                        if is_wifi {
+                            write["isLastConnected"] = json!(false);
+                        }
+                        records.push(write);
+                    }
+                }
+                self.writes.push(route.to_owned());
                 if self.lose_reply {
                     return None;
                 }
@@ -531,7 +633,7 @@ fn manages_wifi_reader_via_stdio() {
             .as_array()
             .unwrap()
             .len(),
-        20
+        29
     );
     let found = mcp.ok("discover_devices", json!({}));
     assert_eq!(found["devices"][0]["device_id"], DEVICE);
@@ -550,7 +652,7 @@ fn manages_wifi_reader_via_stdio() {
             .as_array()
             .unwrap()
             .len(),
-        20
+        29
     );
     reader.state.lock().unwrap().id = "b".repeat(64);
     assert_eq!(
@@ -783,4 +885,490 @@ fn manages_wifi_reader_via_stdio() {
         ]
     );
     assert_eq!(bmp[bmp.len() - 1], 0x55);
+}
+
+#[test]
+fn reads_persisted_book_data_and_rejects_ambiguous_records() {
+    const BOOK_PATH: &str = "/books/Story.epub";
+    const PROGRESS: &str = "/.crosspoint/epub_1456906889/progress.bin";
+    const CLIPPINGS: &str = "/.crosspoint/clippings/epub_1456906889.bin";
+    const BOOKMARKS: &str = "/.crosspoint/bookmarks/books_Story.json";
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    assert_eq!(
+        mcp.call("list_recent_books", json!({}))["code"],
+        "NO_SAVED_DATA"
+    );
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.folders.remove("/不可访问");
+        state.files.insert(BOOK_PATH.into(), BOOK.to_vec());
+        state.files.insert(
+            "/.crosspoint/recent.json".into(),
+            serde_json::to_vec(&json!({"books":[
+                {"path":BOOK_PATH,"title":"Story","author":"Author","coverBmpPath":"private-path"},
+                {"path":"/missing.epub","title":"Missing"},
+                {"path":"/.crosspoint/secret.txt","title":"private-title"}
+            ]}))
+            .unwrap(),
+        );
+        state
+            .files
+            .insert(PROGRESS.into(), vec![2, 0, 3, 0, 8, 0, 42, 0, 0, 0]);
+        state.files.insert(
+            "/.crosspoint/xtc_4137387391/progress.bin".into(),
+            42u32.to_le_bytes().to_vec(),
+        );
+        state.files.insert(BOOKMARKS.into(),serde_json::to_vec(&json!({"bookmarks":[
+            {"xpath":"/body/p[4]","percentage":0.4,"name":"Saved point","summary":"A summary","si":2,"pc":8,
+             "pp":3000,"vo":42,"acct":"sensitive-account"},
+            {"si":1,"name":"Removed bookmark","del":true}
+        ]})).unwrap());
+        state
+            .files
+            .insert(format!("{CLIPPINGS}.bak"), clipping_fixture(BOOK_PATH));
+        let mut deleted = vec![0; 66];
+        deleted[0] = b'b';
+        deleted[65] = b't'; // Partial deletion entries are ignored.
+        state.files.insert(format!("{CLIPPINGS}.deleted"), deleted);
+    }
+    let result = mcp.ok("list_recent_books", json!({"check_exists":true}));
+    assert_eq!(result["books"].as_array().unwrap().len(), 2);
+    assert_eq!(result["books"][0]["device_path"], BOOK_PATH);
+    assert_eq!(result["books"][0]["exists"], true);
+    assert_eq!(result["books"][1]["exists"], false);
+    assert!(!result.to_string().contains("private-"));
+    let progress = mcp.ok(
+        "get_reading_progress",
+        json!({"device_path":"/books/story.epub"}),
+    );
+    assert_eq!(progress["spine_index"], 2);
+    assert_eq!(progress["chapter_page_index"], 3);
+    assert_eq!(progress["chapter_page_count"], 8);
+    assert_eq!(progress["visible_text_offset"], 42);
+    assert_eq!(
+        mcp.ok("get_reading_progress", json!({"device_path":"/Root.XTCH"}))["page_index"],
+        42
+    );
+    assert_eq!(
+        mcp.call(
+            "get_reading_progress",
+            json!({"device_path":"/books/Unknown.epub"})
+        )["code"],
+        "FILE_NOT_FOUND"
+    );
+    assert_eq!(
+        mcp.call(
+            "get_reading_progress",
+            json!({"device_path":"/books/First.txt"})
+        )["code"],
+        "UNSUPPORTED_FORMAT"
+    );
+    let bookmarks = mcp.ok(
+        "list_bookmarks",
+        json!({"device_path":BOOK_PATH,"output_name":"bookmarks.json"}),
+    );
+    assert_eq!(bookmarks["total"], 1);
+    assert_eq!(bookmarks["bookmarks"][0]["name"], "Saved point");
+    assert!(!bookmarks.to_string().contains("sensitive-account"));
+    assert!(root.path().join("exports/bookmarks.json").is_file());
+    let clipping = mcp.ok(
+        "export_clippings",
+        json!({"device_path":BOOK_PATH,"output_name":"clippings.md","format":"markdown"}),
+    );
+    assert_eq!(clipping["schema_version"], 4);
+    assert_eq!(clipping["total"], 1);
+    assert_eq!(clipping["clippings"][0]["text"], "A saved quotation");
+    assert_eq!(clipping["clippings"][0]["start_visible_text_offset"], 42);
+    assert!(
+        fs::read_to_string(root.path().join("exports/clippings.md"))
+            .unwrap()
+            .contains("> A saved quotation")
+    );
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/books_Story.epub".into(), BOOK.to_vec());
+    assert_eq!(
+        mcp.call("list_bookmarks", json!({"device_path":BOOK_PATH}))["code"],
+        "READING_DATA_CONFLICT"
+    );
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert(PROGRESS.into(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(
+        mcp.call("get_reading_progress", json!({"device_path":BOOK_PATH}))["code"],
+        "UNSUPPORTED_FORMAT"
+    );
+    reader.state.lock().unwrap().deny_saved_data = true;
+    assert_eq!(
+        mcp.call("list_recent_books", json!({}))["code"],
+        "ACCESS_DENIED"
+    );
+    assert!(reader.state.lock().unwrap().writes.is_empty());
+}
+
+fn clipping_fixture(path: &str) -> Vec<u8> {
+    let mut bytes = vec![4, 2, 0];
+    for value in ["Story", "Author", path] {
+        bytes.extend((value.len() as u32).to_le_bytes());
+        bytes.extend(value.as_bytes());
+    }
+    for (id, text) in [(b'a', "A saved quotation"), (b'b', "Deleted text")] {
+        for field in [2u16, 3, 3, 8, 1, 3, 3, 4] {
+            bytes.extend(field.to_le_bytes());
+        }
+        for field in [1_700_000_000u32, 0, 42, 64] {
+            bytes.extend(field.to_le_bytes());
+        }
+        bytes.extend(1u64.to_le_bytes());
+        bytes.push(0);
+        let mut ident = [0; 65];
+        ident[0] = id;
+        bytes.extend(ident);
+        let mut chapter = [0; 48];
+        chapter[..3].copy_from_slice(b"One");
+        bytes.extend(chapter);
+        bytes.extend((text.len() as u16).to_le_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn manages_saved_credentials_without_echoing_secrets() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let networks = mcp.ok("list_wifi", json!({}));
+    assert!(!networks.to_string().contains("network-test-secret"));
+    assert_eq!(
+        mcp.call("manage_wifi", json!({"action":"add","ssid":"Home"}))["code"],
+        "CREDENTIAL_CONFLICT"
+    );
+    let password = root.path().join("uploads/password.txt");
+    fs::write(&password, b"new-test-password\n").unwrap();
+    let result = mcp.ok(
+        "manage_wifi",
+        json!({"action":"add","ssid":"Guest","password_path":password}),
+    );
+    assert_eq!(result["networks"][1]["has_password"], true);
+    assert!(!result.to_string().contains("new-test-password"));
+    assert_eq!(
+        mcp.call(
+            "manage_wifi",
+            json!({"action":"delete","index":1,"revision":networks["revision"],
+        "confirmed":true})
+        )["code"],
+        "CREDENTIAL_CONFLICT"
+    );
+    let mut args = json!({"action":"delete","index":1,"revision":result["revision"]});
+    assert_eq!(
+        mcp.call("manage_wifi", args.clone())["code"],
+        "CONFIRMATION_REQUIRED"
+    );
+    args["confirmed"] = json!(true);
+    mcp.ok("manage_wifi", args);
+    let servers = mcp.ok("list_opds", json!({}));
+    assert_eq!(servers["servers"][0]["url"], "https://books.example/opds");
+    assert!(!servers.to_string().contains("test-secret"));
+    let result = mcp.ok(
+        "manage_opds",
+        json!({"action":"update","index":0,"revision":servers["revision"],"name":"New name"}),
+    );
+    assert_eq!(result["servers"][0]["name"], "New name");
+    assert_eq!(result["servers"][0]["headers"][0]["has_value"], true);
+    {
+        let state = reader.state.lock().unwrap();
+        assert_eq!(state.servers[0]["password"], "opds-test-secret");
+        assert_eq!(
+            state.servers[0]["url"],
+            "https://books.example/opds?token=query-test-secret"
+        );
+        assert_eq!(
+            state.servers[0]["headers"][0]["value"],
+            "header-test-secret"
+        );
+    }
+    reader.state.lock().unwrap().lose_reply = true;
+    let uncertain = mcp.call(
+        "manage_opds",
+        json!({"action":"update","index":0,"revision":result["revision"],
+        "clear_password":true,"confirmed":true}),
+    );
+    assert_eq!(uncertain["state"], "unknown");
+    assert!(!uncertain.to_string().contains("test-secret"));
+    assert_eq!(
+        reader.state.lock().unwrap().servers[0]["hasPassword"],
+        false
+    );
+}
+
+#[test]
+fn verifies_dictionary_and_gallery_before_changing_modes() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let idx = root.path().join("uploads/sample.idx");
+    let dict = root.path().join("uploads/sample.dict.dz");
+    let ifo = root.path().join("uploads/sample.ifo");
+    let syn = root.path().join("uploads/sample.syn");
+    let definition = b"definition";
+    let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    raw.write_all(definition).unwrap();
+    let chunk_length = raw.finish().unwrap().len() as u16;
+    let mut extra = vec![b'R', b'A', 8, 0, 1, 0, 0, 128, 1, 0];
+    extra.extend(chunk_length.to_le_bytes());
+    let mut gzip = flate2::GzBuilder::new()
+        .extra(extra)
+        .write(Vec::new(), flate2::Compression::default());
+    gzip.write_all(definition).unwrap();
+    fs::write(&dict, gzip.finish().unwrap()).unwrap();
+    fs::write(&syn, b"synonym\0\0\0\0\0").unwrap();
+    fs::write(&idx, b"word\0\0\0\0\0\0\0\0\xff").unwrap();
+    fs::write(
+        &ifo,
+        "StarDict's dict ifo file\nversion=3.0.0\nwordcount=1\nidxfilesize=13\n",
+    )
+    .unwrap();
+    let args = json!({"dictionary_name":"Dictionary","idx_path":idx,"dict_path":dict,"ifo_path":ifo,"syn_path":syn,"activate_now":true});
+    assert_eq!(
+        mcp.call("install_dictionary", args.clone())["code"],
+        "DICTIONARY_FORMAT"
+    );
+    assert!(
+        !reader
+            .state
+            .lock()
+            .unwrap()
+            .folders
+            .contains("/dictionaries")
+    );
+    fs::write(&idx, b"word\0\0\0\0\0\0\0\0\x0a").unwrap();
+    let data = mcp.ok("install_dictionary", args.clone());
+    assert_eq!(data["registered"], true);
+    assert_eq!(data["activation"], "verified");
+    assert_eq!(
+        data["files"][3]["device_path"],
+        "/dictionaries/Dictionary/sample.idx"
+    );
+    assert_eq!(
+        mcp.call("install_dictionary", args)["code"],
+        "TARGET_EXISTS"
+    );
+
+    let photos = [
+        root.path().join("uploads/dark.png"),
+        root.path().join("uploads/light.png"),
+    ];
+    for (i, path) in photos.iter().enumerate() {
+        image::GrayImage::from_pixel(12, 18, image::Luma([if i == 0 { 0 } else { 255 }]))
+            .save(path)
+            .unwrap();
+    }
+    let mut args = json!({"gallery_paths":photos,"mode":"cover_custom"});
+    let preview = mcp.ok("set_sleep_image", args.clone());
+    assert_eq!(preview["fixed_image_blocks_gallery"], true);
+    assert_eq!(preview["previews"].as_array().unwrap().len(), 2);
+    assert!(!reader.state.lock().unwrap().folders.contains("/sleep"));
+    args["preview"] = json!(false);
+    assert_eq!(
+        mcp.call("set_sleep_image", args.clone())["code"],
+        "SLEEP_FIXED_HAS_PRIORITY"
+    );
+    args["deactivate_fixed"] = json!(true);
+    let gallery = mcp.ok("set_sleep_image", args.clone());
+    assert_eq!(gallery["mode_verified"], true);
+    assert_eq!(gallery["pending_device_confirmation"], true);
+    assert_eq!(
+        fs::read(gallery["backup"]["local_path"].as_str().unwrap()).unwrap(),
+        SLEEP
+    );
+    {
+        let state = reader.state.lock().unwrap();
+        assert_eq!(state.settings["sleepScreen"], 4);
+        assert!(!state.files.contains_key("/sleep.bmp"));
+        assert_eq!(
+            state.files[gallery["fixed_image_backup_device_path"].as_str().unwrap()],
+            SLEEP
+        );
+    }
+    let retry = mcp.ok("set_sleep_image", args);
+    assert!(
+        retry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|receipt| receipt["reused"] == true)
+    );
+}
+
+#[test]
+fn adapts_crossink_records_and_asset_priorities() {
+    const PATH: &str = "/books/Story.epub";
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let cache_hash = PATH.bytes().fold(14_695_981_039_346_656_037u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+    });
+    let crc = crc32fast::hash(PATH.as_bytes());
+    let folder = format!("/.crosspoint/epub_{cache_hash}");
+    let mut primary = crossink_slot(15, u32::MAX);
+    primary[16] ^= 0x80;
+    let backup = crossink_slot(16, 0);
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.crossink = true;
+        state.deny_saved_data = true;
+        for folder in [
+            &folder[..],
+            "/wallpapers",
+            "/dictionaries",
+            "/.dictionaries",
+        ] {
+            state.folders.insert(folder.to_owned());
+        }
+        state.files.insert(PATH.into(), BOOK.to_vec());
+        state.files.insert(
+            "/.crosspoint/recent.json".into(),
+            serde_json::to_vec(&json!({"books":[{"path":PATH,"title":"Story","coverState":1}]}))
+                .unwrap(),
+        );
+        state
+            .files
+            .insert(format!("{folder}/progress.bin"), primary);
+        state
+            .files
+            .insert(format!("{folder}/progress.bin.bak"), backup);
+        state.files.insert(
+            format!("/.crosspoint/bookmarks/epub_{crc}.bin"),
+            crossink_bookmark(PATH),
+        );
+        state.files.insert(
+            format!("/.crosspoint/clippings/epub_{crc}.bin"),
+            crossink_clipping(PATH),
+        );
+        state.files.insert(
+            "/.crosspoint/state.json".into(),
+            serde_json::to_vec(&json!({"preferredSleepFolderPath":"/wallpapers"})).unwrap(),
+        );
+    }
+    assert_eq!(
+        mcp.call("list_recent_books", json!({}))["code"],
+        "ACCESS_DENIED"
+    );
+    reader.state.lock().unwrap().deny_saved_data = false;
+    assert_eq!(
+        mcp.ok("list_recent_books", json!({}))["books"][0]["device_path"],
+        PATH
+    );
+    let progress = mcp.ok("get_reading_progress", json!({"device_path":PATH}));
+    assert_eq!(progress["chapter_page_index"], 16);
+    assert!(
+        progress["source"]
+            .as_str()
+            .unwrap()
+            .ends_with("progress.bin.bak")
+    );
+    // Sequence zero is newer than u32::MAX when both slots pass their CRC checks.
+    reader.state.lock().unwrap().files.insert(
+        format!("{folder}/progress.bin"),
+        crossink_slot(15, u32::MAX),
+    );
+    assert_eq!(
+        mcp.ok("get_reading_progress", json!({"device_path":PATH}))["chapter_page_index"],
+        16
+    );
+    let bookmarks = mcp.ok("list_bookmarks", json!({"device_path":PATH}));
+    assert_eq!(bookmarks["bookmarks"][0]["summary"], "CrossInk bookmark");
+    let clippings = mcp.ok("export_clippings", json!({"device_path":PATH}));
+    assert_eq!(clippings["clippings"][0]["text"], "CrossInk clipping");
+    assert!(!clippings.to_string().contains("sync-secret"));
+    let idx = root.path().join("uploads/test.idx");
+    let dict = root.path().join("uploads/test.dict");
+    fs::write(&idx, b"word\0\0\0\0\0\0\0\0\x04").unwrap();
+    fs::write(&dict, b"word").unwrap();
+    let installed = mcp.ok(
+        "install_dictionary",
+        json!({"dictionary_name":"Sample","idx_path":idx,
+        "dict_path":dict,"activate_now":true}),
+    );
+    assert_eq!(installed["activation"], "select_on_device");
+    assert_eq!(
+        installed["files"][1]["device_path"],
+        "/.dictionaries/Sample/test.idx"
+    );
+    let picture = root.path().join("uploads/ink.png");
+    image::GrayImage::from_pixel(10, 15, image::Luma([0]))
+        .save(&picture)
+        .unwrap();
+    let gallery = mcp.ok(
+        "set_sleep_image",
+        json!({"gallery_paths":[picture],"preview":false,"mode":"cover_custom"}),
+    );
+    assert_eq!(gallery["gallery_path"], "/wallpapers");
+    assert_eq!(gallery["mode_verified"], true);
+    let state = reader.state.lock().unwrap();
+    assert_eq!(state.files["/sleep.bmp"], SLEEP);
+    assert_eq!(state.settings["sleepScreen"], 5);
+}
+
+fn crossink_slot(page: u16, sequence: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in [2u16, page, 20] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(45u32.to_le_bytes());
+    bytes.extend([0xc5, 1]);
+    bytes.extend(sequence.to_le_bytes());
+    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+    bytes
+}
+
+fn crossink_bookmark(path: &str) -> Vec<u8> {
+    let mut bytes = vec![5, 1, 0];
+    for value in ["Story", "Author", path] {
+        bytes.extend((value.len() as u32).to_le_bytes());
+        bytes.extend(value.as_bytes());
+    }
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(0.25f32.to_le_bytes());
+    bytes.extend(1_700_000_000u32.to_le_bytes());
+    bytes.extend([0; 48]);
+    bytes.extend(4u16.to_le_bytes());
+    let mut summary = [0; 64];
+    summary[..17].copy_from_slice(b"CrossInk bookmark");
+    bytes.extend(summary);
+    bytes
+}
+
+fn crossink_clipping(path: &str) -> Vec<u8> {
+    let mut bytes = vec![7, 1, 0];
+    for value in ["Story", "Author", path] {
+        bytes.extend((value.len() as u32).to_le_bytes());
+        bytes.extend(value.as_bytes());
+    }
+    bytes.extend(0u16.to_le_bytes()); // No deletion records.
+    for field in [2u16, 3, 3, 8, 1, 3, 3, 4] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(1_700_000_000u32.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes()); // Layout signature.
+    bytes.extend(u16::MAX.to_le_bytes()); // No table selection.
+    bytes.extend(42u32.to_le_bytes());
+    bytes.extend(64u32.to_le_bytes());
+    bytes.extend(11u32.to_le_bytes());
+    bytes.extend(b"sync-secret");
+    bytes.push(1);
+    bytes.extend([0; 48]);
+    bytes.extend(17u16.to_le_bytes());
+    bytes.extend(b"CrossInk clipping");
+    bytes
 }

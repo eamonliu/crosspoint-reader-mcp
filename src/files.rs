@@ -31,7 +31,8 @@ fn supports(name: &str, category: &str) -> bool {
     match category {
         "books" => matches!(ext.as_str(), "epub" | "xtc" | "txt" | "md"),
         "fonts" => matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "cpfont"),
-        "dicts" => matches!(ext.as_str(), "ifo" | "idx" | "dict" | "dz"),
+        "dicts" => matches!(ext.as_str(), "ifo" | "idx" | "dict" | "dz" | "syn"),
+        "credentials" => ext == "txt",
         "images" => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
         _ => false,
     }
@@ -147,6 +148,8 @@ fn valid_signature(name: &str, head: &[u8], size: usize) -> bool {
         "jpg" | "jpeg" => head.starts_with(b"\xff\xd8\xff"),
         "webp" => head.starts_with(b"RIFF"),
         "xtc" => head.starts_with(b"XTC\0") || head.starts_with(b"XTCH"),
+        "idx" | "dict" | "syn" => true,
+        "dz" => head.starts_with(b"\x1f\x8b\x08"),
         "cpfont" => head.starts_with(b"CPFONT\0\0"),
         "ttc" => head.starts_with(b"ttcf"),
         "ttf" | "otf" => [b"\0\x01\0\0", b"OTTO", b"true"]
@@ -217,15 +220,15 @@ pub fn source(path: &str, category: &str, cancel: &CancellationToken) -> Result<
             return Err(scope());
         }
     }
-    let max = if category == "images" {
-        16 * 1024 * 1024
-    } else {
-        MAX_BYTES
+    let max = match category {
+        "images" => 16 * 1024 * 1024,
+        "credentials" => 1024,
+        _ => MAX_BYTES,
     };
     if !(1..=max as u64).contains(&metadata.len()) {
         return Err(Error::new(
             "FILE_SIZE",
-            format!("File size must be 1 byte to {} MiB", max / 1024 / 1024),
+            format!("File size must be 1 to {max} bytes"),
         ));
     }
     let mut bytes = vec![0; metadata.len() as usize];

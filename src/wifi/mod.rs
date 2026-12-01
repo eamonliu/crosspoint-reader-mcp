@@ -1,5 +1,8 @@
 mod assets;
+mod credentials;
+mod dictionary;
 mod library;
+mod reading;
 mod settings;
 
 use crate::{
@@ -55,6 +58,7 @@ pub struct Wifi {
     fixed: Option<SocketAddr>,
     scans: HashMap<String, library::Scan>,
     plans: HashMap<String, library::Plan>,
+    revision_salt: Uuid,
 }
 
 fn no_reader() -> Error {
@@ -167,6 +171,7 @@ impl Wifi {
             host: HostState::new(),
             scans: HashMap::new(),
             plans: HashMap::new(),
+            revision_salt: Uuid::new_v4(),
         })
     }
 
@@ -413,10 +418,10 @@ impl Wifi {
         .await?;
         if !response.status().is_success() {
             return Err(Error::new(
-                if response.status() == StatusCode::NOT_FOUND {
-                    "FILE_NOT_FOUND"
-                } else {
-                    "WIFI_DOWNLOAD"
+                match response.status() {
+                    StatusCode::NOT_FOUND => "FILE_NOT_FOUND",
+                    StatusCode::FORBIDDEN => "ACCESS_DENIED",
+                    _ => "WIFI_DOWNLOAD",
                 },
                 "Could not download the reader file",
             ));
@@ -491,11 +496,15 @@ impl Wifi {
 
     async fn capabilities(&self, s: &Status, cancel: &CancellationToken) -> Result {
         let exports = model::config("EXPORT_ROOT").is_some_and(|x| !x.is_empty());
-        let (settings, baseline, fonts) = tokio::join!(
+        let (settings, firmware, fonts, (wifi_records, opds_records)) = tokio::join!(
             self.settings(s, true, cancel),
-            self.baseline(s, cancel),
-            self.font_list(s, cancel)
+            self.reading_firmware(s, cancel),
+            self.font_list(s, cancel),
+            self.credential_capabilities(s, cancel)
         );
+        let firmware = firmware.ok().flatten();
+        let x3_v2 = s.device == "X3" && s.version == "2.0.0";
+        let baseline = x3_v2 && firmware == Some(reading::Firmware::Stock);
         check(cancel)?;
         let settings = settings.unwrap_or_default();
         let mut tools = vec![
@@ -508,7 +517,7 @@ impl Wifi {
             "epaper_select_device",
             "epaper_set_device_alias",
         ];
-        if settings.iter().any(|x| x.key != "sleepScreen") {
+        if settings.iter().any(|x| x.valid(false)) {
             tools.extend([
                 "epaper_get_settings",
                 "epaper_update_settings",
@@ -519,7 +528,11 @@ impl Wifi {
         }
         if exports {
             tools.push("epaper_download_ebook");
-            if baseline.as_ref().is_ok_and(|x| *x) && settings.iter().any(settings::sleep_mode) {
+            if baseline && settings.iter().any(settings::sleep_mode)
+                || x3_v2
+                    && firmware == Some(reading::Firmware::CrossInk)
+                    && settings.iter().any(settings::ink_sleep_mode)
+            {
                 tools.push("epaper_set_sleep_image");
             }
             tools.push("epaper_build_font");
@@ -527,11 +540,34 @@ impl Wifi {
         if fonts.is_ok() {
             tools.push("epaper_list_fonts");
         }
-        if fonts.is_ok() && baseline.unwrap_or(false) && s.device_id.is_some() {
+        if fonts.is_ok() && baseline && s.device_id.is_some() {
             tools.push("epaper_install_font");
         }
         if s.device_id.is_some() {
             tools.extend(["epaper_organize_library", "epaper_apply_library_plan"]);
+        }
+        if firmware.is_some() {
+            tools.extend([
+                "epaper_list_recent_books",
+                "epaper_get_reading_progress",
+                "epaper_list_bookmarks",
+                "epaper_export_clippings",
+            ]);
+            if s.device_id.is_some() {
+                tools.push("epaper_install_dictionary");
+            }
+        }
+        if wifi_records {
+            tools.push("epaper_list_wifi");
+            if s.device_id.is_some() {
+                tools.push("epaper_manage_wifi");
+            }
+        }
+        if opds_records {
+            tools.push("epaper_list_opds");
+            if s.device_id.is_some() {
+                tools.push("epaper_manage_opds");
+            }
         }
         Ok(completed(
             Some(s),
@@ -759,6 +795,27 @@ impl Wifi {
                 Some(&s),
                 json!(self.font_list(&s, cancel).await?),
             )),
+            "epaper_list_recent_books"
+            | "epaper_get_reading_progress"
+            | "epaper_list_bookmarks"
+            | "epaper_export_clippings" => self.reading(&s, name, args, cancel).await,
+            "epaper_install_dictionary" => self.install_dictionary(&s, args, ctx).await,
+            "epaper_list_wifi" => {
+                self.list_credentials(&s, credentials::Kind::Wifi, cancel)
+                    .await
+            }
+            "epaper_list_opds" => {
+                self.list_credentials(&s, credentials::Kind::Opds, cancel)
+                    .await
+            }
+            "epaper_manage_wifi" => {
+                self.manage_credentials(&s, credentials::Kind::Wifi, args, ctx)
+                    .await
+            }
+            "epaper_manage_opds" => {
+                self.manage_credentials(&s, credentials::Kind::Opds, args, ctx)
+                    .await
+            }
             "epaper_set_sleep_image" => self.sleep_image(&s, args, ctx).await,
             _ => Err(Error::new("UNKNOWN_TOOL", "Tool not found")),
         }

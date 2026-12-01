@@ -160,6 +160,8 @@ name = "crosspoint-reader-mcp"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "crc32fast",
+ "flate2",
  "freetype-rs",
  "futures-util",
  "image",

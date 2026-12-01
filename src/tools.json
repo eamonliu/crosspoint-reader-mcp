@@ -768,7 +768,7 @@
   },
   {
     "name": "epaper_set_sleep_image",
-    "description": "Preview or install a fixed sleep image on CrossPoint 2.0.0 X3. Replacement backs up the original.",
+    "description": "Preview or install a fixed sleep image or random gallery on X3 with supported firmware. Supports cover with custom fallback.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -800,12 +800,446 @@
         "replace": {
           "default": false,
           "type": "boolean"
+        },
+        "gallery_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "custom",
+            "cover_custom"
+          ],
+          "default": "custom"
+        },
+        "deactivate_fixed": {
+          "type": "boolean",
+          "default": false
         }
       },
-      "required": [
-        "local_path"
-      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "local_path"
+          ]
+        },
+        {
+          "required": [
+            "gallery_paths"
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_recent_books",
+    "description": "Read the reader’s saved recent-book list in most-recent-first order.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "check_exists": {
+          "type": "boolean"
+        }
+      },
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_get_reading_progress",
+    "description": "Read the saved EPUB or XTC position for one book using its SD path.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "rel_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "device_path"
+          ]
+        },
+        {
+          "required": [
+            "rel_path"
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_bookmarks",
+    "description": "List saved EPUB bookmarks. Optionally export the requested page as JSON or Markdown.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "rel_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "json",
+            "markdown"
+          ]
+        },
+        "output_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "device_path"
+          ]
+        },
+        {
+          "required": [
+            "rel_path"
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_export_clippings",
+    "description": "Read saved EPUB clippings. Optionally export the requested page as JSON or Markdown.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "device_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "rel_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "json",
+            "markdown"
+          ]
+        },
+        "output_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "device_path"
+          ]
+        },
+        {
+          "required": [
+            "rel_path"
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_install_dictionary",
+    "description": "Install and verify a local StarDict dictionary. Existing files are preserved.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "dictionary_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,31}$"
+        },
+        "idx_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "dict_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "ifo_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "syn_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "activate_now": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dictionary_name",
+        "idx_path",
+        "dict_path"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_wifi",
+    "description": "List saved Wi-Fi networks and password presence. Use the revision and index to update an entry.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_manage_wifi",
+    "description": "Add, update, or delete a saved Wi-Fi network. Confirm deletion or clearing a password. This tool edits the saved list.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "add",
+            "update",
+            "delete"
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "password_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Absolute path to an authorized UTF-8 .txt file holding the password."
+        },
+        "clear_password": {
+          "type": "boolean"
+        },
+        "ssid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_list_opds",
+    "description": "List saved OPDS servers and credential presence. Use the revision and index to update an entry.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "epaper_manage_opds",
+    "description": "Add, update, or delete a saved OPDS server. Confirm deletion or clearing a password.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "add",
+            "update",
+            "delete"
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "password_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Absolute path to an authorized UTF-8 .txt file holding the password."
+        },
+        "clear_password": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "username": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 96
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
     },
     "annotations": {
       "readOnlyHint": false,
