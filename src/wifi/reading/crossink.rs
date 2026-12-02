@@ -1,6 +1,6 @@
 use super::*;
 
-fn fnv64(path: &str) -> u64 {
+pub(in crate::wifi) fn fnv64(path: &str) -> u64 {
     path.bytes().fold(14_695_981_039_346_656_037, |hash, b| {
         (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
     })

@@ -1,11 +1,24 @@
-mod crossink;
+pub(super) mod crossink;
 
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Firmware {
     Stock,
+    StockRc,
     CrossInk,
+}
+
+pub(super) fn rc_version(version: &str) -> bool {
+    const TAG_COMMIT: &str = "d22703897a3af489b542b6a875cc132db15f7386";
+    // The published release asset reports the build commit rather than the tag commit.
+    const BUILD_COMMIT: &str = "a2b0d48b001b4ce3e9102f0800a816661014b3e3";
+    matches!(version, "2.1.0rc" | "2.1.0-rc")
+        || version.split_once('+').is_some_and(|(name, hash)| {
+            matches!(name, "2.0.0-rc" | "2.1.0-rc" | "2.1.0rc")
+                && hash.len() >= 7
+                && (TAG_COMMIT.starts_with(hash) || BUILD_COMMIT.starts_with(hash))
+        })
 }
 
 const RECENT_PATH: &str = "/.crosspoint/recent.json";
@@ -53,7 +66,7 @@ fn no_saved() -> Error {
 }
 
 // libstdc++ uses MurmurHash2 with seed 0xc70f6907 for std::hash<string> on 32-bit ESP targets.
-fn cache_hash(bytes: &[u8]) -> u32 {
+pub(super) fn cache_hash(bytes: &[u8]) -> u32 {
     const M: u32 = 0x5bd1e995;
     let mut hash = 0xc70f6907 ^ bytes.len() as u32;
     let mut chunks = bytes.chunks_exact(4);
@@ -286,12 +299,8 @@ impl Wifi {
         if !matches!(s.device.as_str(), "X3" | "X4") {
             return Ok(None);
         }
-        const RC_COMMIT: &str = "d22703897a3af489b542b6a875cc132db15f7386";
-        let pinned_candidate = s
-            .version
-            .strip_prefix("2.0.0-rc+")
-            .is_some_and(|hash| hash.len() >= 7 && RC_COMMIT.starts_with(hash));
-        if !matches!(s.version.as_str(), "2.0.0" | "2.1.0rc" | "2.1.0-rc") && !pinned_candidate {
+        let rc = rc_version(&s.version);
+        if s.version != "2.0.0" && !rc {
             return Ok(None);
         }
         let response = send(
@@ -300,7 +309,11 @@ impl Wifi {
         )
         .await?;
         Ok(match response.status() {
-            StatusCode::NOT_FOUND => Some(Firmware::Stock),
+            StatusCode::NOT_FOUND => Some(if rc {
+                Firmware::StockRc
+            } else {
+                Firmware::Stock
+            }),
             StatusCode::OK if s.version == "2.0.0" => Some(Firmware::CrossInk),
             _ => None,
         })
@@ -342,7 +355,7 @@ impl Wifi {
         }
     }
 
-    async fn canonical_book(
+    pub(super) async fn canonical_book(
         &self,
         s: &Status,
         args: &Value,
@@ -375,7 +388,7 @@ impl Wifi {
         Ok(path)
     }
 
-    async fn check_mapping(
+    pub(super) async fn check_mapping(
         &self,
         s: &Status,
         path: &str,

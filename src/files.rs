@@ -2,7 +2,7 @@ use crate::model::{Error, Result, check, config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -33,6 +33,7 @@ fn supports(name: &str, category: &str) -> bool {
         "fonts" => matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "cpfont"),
         "dicts" => matches!(ext.as_str(), "ifo" | "idx" | "dict" | "dz" | "syn"),
         "credentials" => ext == "txt",
+        "firmware" => ext == "bin",
         "images" => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
         _ => false,
     }
@@ -150,6 +151,7 @@ fn valid_signature(name: &str, head: &[u8], size: usize) -> bool {
         "xtc" => head.starts_with(b"XTC\0") || head.starts_with(b"XTCH"),
         "idx" | "dict" | "syn" => true,
         "dz" => head.starts_with(b"\x1f\x8b\x08"),
+        "bin" => head.starts_with(b"\xe9"),
         "cpfont" => head.starts_with(b"CPFONT\0\0"),
         "ttc" => head.starts_with(b"ttcf"),
         "ttf" | "otf" => [b"\0\x01\0\0", b"OTTO", b"true"]
@@ -308,6 +310,52 @@ impl HostState {
         }
         Ok(&self.0)
     }
+    fn ensure_dir(&self) -> Result<&Path> {
+        let root = self.root()?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(root).map_err(|_| {
+            Error::new(
+                "STATE_WRITE",
+                "Could not create the local reader state directory",
+            )
+        })?;
+        Ok(root)
+    }
+
+    pub fn lock_settings(&self, device_id: &str) -> Result<File> {
+        let root = self.ensure_dir()?;
+        let error = || Error::new("STATE_WRITE", "Could not open the reader settings lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options
+            .open(root.join(format!("settings-{device_id}.lock")))
+            .map_err(|_| error())?;
+        if !file.metadata().map_err(|_| error())?.is_file() {
+            return Err(error());
+        }
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(Error::new(
+                "SETTINGS_BUSY",
+                "Another local MCP server is writing settings for this reader",
+            )),
+            Err(TryLockError::Error(_)) => Err(error()),
+        }
+    }
+
     pub fn read(&self, key: &str) -> Result<Option<Value>> {
         let error = || Error::new("STATE_INVALID", "Could not read the local reader state");
         match File::open(self.root()?.join(format!("{key}.json"))) {
@@ -328,16 +376,8 @@ impl HostState {
         }
     }
     pub fn save(&self, key: &str, value: &Value) -> Result<()> {
-        let root = self.root()?;
+        let root = self.ensure_dir()?;
         let error = |_| Error::new("STATE_WRITE", "Could not save the local reader state");
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(root).map_err(error)?;
         let mut file = NamedTempFile::new_in(root).map_err(error)?;
         writeln!(
             file,
@@ -379,4 +419,49 @@ pub fn profile_name(name: &str) -> bool {
     static PATTERN: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{N}][\p{L}\p{N} _-]{0,63}$").unwrap());
     PATTERN.is_match(name)
+}
+
+pub fn read_export(name: &str, max: usize, cancel: &CancellationToken) -> Result<Vec<u8>> {
+    let error = || {
+        Error::new(
+            "EXPORT_BACKUP_UNAVAILABLE",
+            "The verified settings backup could not be read from the export directory",
+        )
+    };
+    if name.contains('/') {
+        return Err(error());
+    }
+    relative(name, None)?;
+    let configured = config("EXPORT_ROOT")
+        .filter(|p| Path::new(p).is_absolute())
+        .ok_or_else(error)?;
+    let root = fs::canonicalize(configured).map_err(|_| error())?;
+    if root.parent().is_none() || !root.is_dir() {
+        return Err(error());
+    }
+    let path = root.join(name);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    check(cancel)?;
+    if !fs::symlink_metadata(&path).map_err(|_| error())?.is_file() {
+        return Err(error());
+    }
+    let file = options.open(path).map_err(|_| error())?;
+    if !file.metadata().map_err(|_| error())?.is_file() {
+        return Err(error());
+    }
+    let mut bytes = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error())?;
+    if bytes.len() > max {
+        return Err(error());
+    }
+    check(cancel)?;
+    Ok(bytes)
 }

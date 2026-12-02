@@ -23,9 +23,19 @@ struct FontAsset {
     size: usize,
 }
 
+impl FontRegistry {
+    pub(super) fn supports_ui_font(&self, family: &str) -> bool {
+        self.families.iter().any(|entry| {
+            entry.name == family
+                && ([8, 10, 12].iter().all(|size| entry.sizes.contains(size))
+                    || self.vector_fonts == Some(true) && entry.sizes.contains(&0))
+        })
+    }
+}
+
 impl Wifi {
     pub(super) async fn baseline(&self, s: &Status, cancel: &CancellationToken) -> Result<bool> {
-        if s.version != "2.0.0" || s.device != "X3" {
+        if (s.version != "2.0.0" && !reading::rc_version(&s.version)) || s.device != "X3" {
             return Ok(false);
         }
         let response = send(
@@ -84,7 +94,7 @@ impl Wifi {
         if !self.baseline(&s, cancel).await? {
             return Err(Error::new(
                 "FONT_INSTALL_UNSUPPORTED",
-                "Wi-Fi font installation is enabled for CrossPoint 2.0.0 on X3",
+                "Wi-Fi font installation is enabled for supported CrossPoint firmware on X3",
             ));
         }
         let registry = self.font_list(&s, cancel).await?;
@@ -252,7 +262,7 @@ impl Wifi {
         let unsupported = || {
             Error::new(
                 "SLEEP_UNSUPPORTED",
-                "Fixed sleep images are available for CrossPoint 2.0.0 on X3 with the verified sleep mode",
+                "Fixed sleep images are available for supported CrossPoint firmware on X3 with the verified sleep mode",
             )
         };
         if !self.baseline(s, cancel).await?
@@ -376,6 +386,12 @@ pub(super) struct Asset {
 }
 
 impl Asset {
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes.len()
+    }
+    pub(super) fn sha256(&self) -> &str {
+        &self.digest
+    }
     pub(super) fn new(path: String, bytes: Vec<u8>) -> Self {
         let digest = files::digest(&bytes);
         Self {
@@ -540,7 +556,6 @@ impl Wifi {
             settings::sleep_mode
         };
         if firmware.is_none()
-            || s.version != "2.0.0"
             || s.device != "X3"
             || !self
                 .settings(s, true, cancel)

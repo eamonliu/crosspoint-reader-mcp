@@ -1,9 +1,13 @@
 mod assets;
 mod credentials;
 mod dictionary;
+mod firmware;
 mod library;
+mod observations;
+mod overlay;
 mod reading;
 mod settings;
+mod system_settings;
 
 use crate::{
     files::{self, HostState, Source},
@@ -33,6 +37,8 @@ const TRANSFER: Duration = Duration::from_secs(300);
 struct Status {
     #[serde(skip)]
     origin: String,
+    #[serde(skip)]
+    observed_at_unix: i64,
     firmware_family: String,
     version: String,
     device: String,
@@ -239,6 +245,7 @@ impl Wifi {
             ));
         }
         status.origin = origin.into();
+        status.observed_at_unix = time::OffsetDateTime::now_utc().unix_timestamp();
         Ok(status)
     }
 
@@ -504,7 +511,9 @@ impl Wifi {
         );
         let firmware = firmware.ok().flatten();
         let x3_v2 = s.device == "X3" && s.version == "2.0.0";
-        let baseline = x3_v2 && firmware == Some(reading::Firmware::Stock);
+        use reading::Firmware::{CrossInk, Stock, StockRc};
+        let stock = matches!(firmware, Some(Stock | StockRc));
+        let baseline = s.device == "X3" && stock;
         check(cancel)?;
         let settings = settings.unwrap_or_default();
         let mut tools = vec![
@@ -530,12 +539,18 @@ impl Wifi {
             tools.push("epaper_download_ebook");
             if baseline && settings.iter().any(settings::sleep_mode)
                 || x3_v2
-                    && firmware == Some(reading::Firmware::CrossInk)
+                    && firmware == Some(CrossInk)
                     && settings.iter().any(settings::ink_sleep_mode)
             {
                 tools.push("epaper_set_sleep_image");
             }
             tools.push("epaper_build_font");
+            if baseline && settings.iter().any(settings::sleep_mode) {
+                tools.push("epaper_set_sleep_overlay");
+            }
+            if stock && s.device_id.is_some() && system_settings::boot_epoch(s).is_ok() {
+                tools.push("epaper_update_system_settings_file");
+            }
         }
         if fonts.is_ok() {
             tools.push("epaper_list_fonts");
@@ -555,7 +570,14 @@ impl Wifi {
             ]);
             if s.device_id.is_some() {
                 tools.push("epaper_install_dictionary");
+                tools.push("epaper_stage_firmware_update");
             }
+        }
+        if matches!(firmware, Some(StockRc | CrossInk)) {
+            tools.push("epaper_get_reading_stats");
+        }
+        if firmware == Some(StockRc) {
+            tools.extend(["epaper_get_reading_history", "epaper_export_vocabulary"]);
         }
         if wifi_records {
             tools.push("epaper_list_wifi");
@@ -727,6 +749,9 @@ impl Wifi {
                 optional(&mut data, "rssi_dbm", s.rssi.as_ref());
                 optional(&mut data, "uptime_seconds", s.uptime.as_ref());
                 optional(&mut data, "internal_free_bytes", s.free_heap.as_ref());
+                if self.settings_pending(&s)? {
+                    data["settings_reboot_pending"] = json!(true);
+                }
                 Ok(completed(Some(&s), data))
             }
             "epaper_set_device_alias" => {
@@ -817,6 +842,14 @@ impl Wifi {
                     .await
             }
             "epaper_set_sleep_image" => self.sleep_image(&s, args, ctx).await,
+            "epaper_set_sleep_overlay" => self.sleep_overlay(&s, args, ctx).await,
+            "epaper_stage_firmware_update" => self.stage_firmware(&s, args, ctx).await,
+            "epaper_update_system_settings_file" => {
+                self.update_system_settings(&s, args, ctx).await
+            }
+            "epaper_get_reading_history"
+            | "epaper_get_reading_stats"
+            | "epaper_export_vocabulary" => self.observations(&s, name, args, cancel).await,
             _ => Err(Error::new("UNKNOWN_TOOL", "Tool not found")),
         }
     }

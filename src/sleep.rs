@@ -1,7 +1,7 @@
 use crate::model::{Error, Result};
 use image::{
-    DynamicImage, GrayImage, ImageDecoder, ImageError, ImageFormat, Limits, Luma, Rgb, RgbImage,
-    imageops,
+    DynamicImage, GrayImage, ImageBuffer, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
+    Limits, Luma, Pixel, Rgb, RgbImage, Rgba, RgbaImage, imageops,
 };
 use std::{io::Cursor, sync::LazyLock};
 
@@ -114,51 +114,7 @@ pub fn build(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
     } else {
         (WIDTH, HEIGHT)
     };
-    let (src_width, src_height) = image.dimensions();
-    let filter = imageops::FilterType::Lanczos3;
-    let wider = u64::from(src_width) * u64::from(height) > u64::from(src_height) * u64::from(width);
-    let fitted = if cover {
-        // Crop the source first so very long images cannot allocate an oversized resized canvas.
-        let (cw, ch) = if wider {
-            (
-                (u64::from(src_height) * u64::from(width) / u64::from(height)).max(1) as u32,
-                src_height,
-            )
-        } else {
-            (
-                src_width,
-                (u64::from(src_width) * u64::from(height) / u64::from(width)).max(1) as u32,
-            )
-        };
-        imageops::resize(
-            &imageops::crop_imm(&image, (src_width - cw) / 2, (src_height - ch) / 2, cw, ch)
-                .to_image(),
-            width,
-            height,
-            filter,
-        )
-    } else {
-        let (rw, rh) = if wider {
-            (
-                width,
-                (u64::from(src_height) * u64::from(width) / u64::from(src_width)).max(1) as u32,
-            )
-        } else {
-            (
-                (u64::from(src_width) * u64::from(height) / u64::from(src_height)).max(1) as u32,
-                height,
-            )
-        };
-        let resized = imageops::resize(&image, rw, rh, filter);
-        let mut canvas = RgbImage::from_pixel(width, height, Rgb([255; 3]));
-        imageops::replace(
-            &mut canvas,
-            &resized,
-            i64::from((width - rw) / 2),
-            i64::from((height - rh) / 2),
-        );
-        canvas
-    };
+    let fitted = fit_image(&image, width, height, cover, Rgb([255; 3]));
     let mut preview = Bmp::new(width, height, 24);
     let levels = GrayImage::from_fn(width, height, |x, y| {
         let level = (u16::from(luminance(fitted.get_pixel(x, y).0)) + 42) / 85;
@@ -188,6 +144,60 @@ pub fn build(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
         width,
         height,
     })
+}
+
+fn fit_image<P: Pixel<Subpixel = u8> + 'static>(
+    image: &ImageBuffer<P, Vec<u8>>,
+    width: u32,
+    height: u32,
+    cover: bool,
+    background: P,
+) -> ImageBuffer<P, Vec<u8>> {
+    let (src_width, src_height) = image.dimensions();
+    let filter = imageops::FilterType::Lanczos3;
+    let wider = u64::from(src_width) * u64::from(height) > u64::from(src_height) * u64::from(width);
+    if cover {
+        // Crop the source first so very long images cannot allocate an oversized resized canvas.
+        let (cw, ch) = if wider {
+            (
+                (u64::from(src_height) * u64::from(width) / u64::from(height)).max(1) as u32,
+                src_height,
+            )
+        } else {
+            (
+                src_width,
+                (u64::from(src_width) * u64::from(height) / u64::from(width)).max(1) as u32,
+            )
+        };
+        imageops::resize(
+            &imageops::crop_imm(image, (src_width - cw) / 2, (src_height - ch) / 2, cw, ch)
+                .to_image(),
+            width,
+            height,
+            filter,
+        )
+    } else {
+        let (rw, rh) = if wider {
+            (
+                width,
+                (u64::from(src_height) * u64::from(width) / u64::from(src_width)).max(1) as u32,
+            )
+        } else {
+            (
+                (u64::from(src_width) * u64::from(height) / u64::from(src_height)).max(1) as u32,
+                height,
+            )
+        };
+        let resized = imageops::resize(image, rw, rh, filter);
+        let mut canvas = ImageBuffer::from_pixel(width, height, background);
+        imageops::replace(
+            &mut canvas,
+            &resized,
+            i64::from((width - rw) / 2),
+            i64::from((height - rh) / 2),
+        );
+        canvas
+    }
 }
 
 fn flatten(image: DynamicImage) -> RgbImage {
@@ -220,4 +230,73 @@ fn luminance([r, g, b]: [u8; 3]) -> u8 {
         1.055 * y.powf(1.0 / 2.4) - 0.055
     };
     (srgb * 255.0).round() as u8
+}
+
+pub fn overlay(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
+    let image = decode_still(input)?.into_rgba8();
+    let (width, height) = if landscape {
+        (HEIGHT, WIDTH)
+    } else {
+        (WIDTH, HEIGHT)
+    };
+    let image = RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        let premultiplied = (u16::from(luminance([r, g, b])) * u16::from(a) + 127) / 255;
+        Rgba([
+            premultiplied as u8,
+            premultiplied as u8,
+            premultiplied as u8,
+            a,
+        ])
+    });
+    let mut fitted = fit_image(&image, width, height, cover, Rgba([0; 4]));
+    let mut has_transparent = false;
+    let mut has_visible = false;
+    for pixel in fitted.pixels_mut() {
+        let a = pixel.0[3];
+        has_transparent |= a < 255;
+        has_visible |= a >= 8;
+        let gray = if a == 0 {
+            0
+        } else {
+            let unpremultiplied = (u16::from(pixel.0[0]) * 255 + u16::from(a) / 2) / u16::from(a);
+            ((unpremultiplied.min(255) + 42) / 85 * 85) as u8
+        };
+        pixel.0[..3].fill(gray);
+    }
+    if !has_transparent || !has_visible {
+        return Err(Error::new(
+            "OVERLAY_ALPHA",
+            "Use an image with visible art and at least some transparency on the panel",
+        ));
+    }
+    let mut bmp = Bmp::new(WIDTH, HEIGHT, 32);
+    for y in 0..HEIGHT {
+        let row = bmp.row(y);
+        for x in 0..WIDTH {
+            let (sx, sy) = if landscape {
+                (y, WIDTH - 1 - x)
+            } else {
+                (x, y)
+            };
+            // Gray RGB channels are equal, so the RGBA bytes also encode BGRA.
+            row[(x as usize) * 4..(x as usize + 1) * 4]
+                .copy_from_slice(&fitted.get_pixel(sx, sy).0);
+        }
+    }
+    let mut preview = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut preview)
+        .write_image(
+            fitted.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| invalid())?;
+    Ok(SleepImage {
+        bmp: bmp.bytes,
+        preview,
+        width,
+        height,
+    })
 }

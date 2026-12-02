@@ -134,6 +134,8 @@ impl Drop for Mcp {
 
 struct State {
     id: String,
+    version: &'static str,
+    uptime: u32,
     folders: BTreeSet<String>,
     files: BTreeMap<String, Vec<u8>>,
     settings: Value,
@@ -150,6 +152,8 @@ impl State {
     fn new() -> Self {
         Self {
             id: DEVICE.into(),
+            version: "2.0.0",
+            uptime: 300,
             folders: [
                 "/",
                 "/books",
@@ -197,7 +201,7 @@ impl State {
             ("GET", "/api/status") => {
                 assert_eq!(req.get("plugin").as_deref(), Some("cp-link-mcp"));
                 json(
-                    json!({"firmwareFamily":"crosspoint","version":"2.0.0","device":"X3","mode":"STA","deviceId":self.id,"rssi":-53}),
+                    json!({"firmwareFamily":"crosspoint","version":self.version,"device":"X3","mode":"STA","deviceId":self.id,"rssi":-53,"uptime":self.uptime}),
                 )
             }
             ("GET", "/api/status-bars") if self.crossink => json(json!({"layouts":[]})),
@@ -254,6 +258,20 @@ impl State {
                     settings[4]["options"] =
                         json!((0..13).map(|mode| mode.to_string()).collect::<Vec<_>>());
                     return json(settings);
+                }
+                for key in [
+                    "vocabularyHistoryEnabled",
+                    "libraryRecentOpenedOnly",
+                    "showFileExtensions",
+                    "sideButtonFollowOrientation",
+                    "koSyncOnSleep",
+                ] {
+                    if let Some(value) = self.settings.get(key) {
+                        settings
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"key":key,"name":key,"value":value,"type":"toggle"}));
+                    }
                 }
                 let mut dictionaries = vec!["None".to_owned()];
                 for path in self
@@ -633,7 +651,7 @@ fn manages_wifi_reader_via_stdio() {
             .as_array()
             .unwrap()
             .len(),
-        29
+        35
     );
     let found = mcp.ok("discover_devices", json!({}));
     assert_eq!(found["devices"][0]["device_id"], DEVICE);
@@ -652,7 +670,7 @@ fn manages_wifi_reader_via_stdio() {
             .as_array()
             .unwrap()
             .len(),
-        29
+        32
     );
     reader.state.lock().unwrap().id = "b".repeat(64);
     assert_eq!(
@@ -1371,4 +1389,417 @@ fn crossink_clipping(path: &str) -> Vec<u8> {
     bytes.extend(17u16.to_le_bytes());
     bytes.extend(b"CrossInk clipping");
     bytes
+}
+
+#[test]
+fn reads_rc_sessions_and_exports_saved_vocabulary() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let lookup = json!({
+        "v":1,"id":"a".repeat(32),"timestamp":1_768_377_590u32,"word":"reading","headword":"read",
+        "definition":"look at\nwritten words","definition_truncated":false,"title":"Example","author":"Author",
+        "series":"","series_index":null,"chapter":"Start","page":3,"spine":1,"start_offset":75
+    });
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.version = "2.1.0-rc+a2b0d48";
+        state.settings["vocabularyHistoryEnabled"] = json!(0);
+        state.settings["sideButtonFollowOrientation"] = json!(0);
+        // 2026-01-01 15:59:50 UTC is 23:59:50 at the recorded offset.
+        let first = json!({"doc":"b".repeat(32),"start":1767283190,"secs":30,"tz":480,
+            "from":12,"to":34,"title":"Example","path":"/books/First.txt"});
+        let second = json!({"doc":"c".repeat(32),"start":1767369600,"secs":60,"tz":480,
+            "from":40,"to":50,"title":"Another"});
+        let log = format!("{first}\n{{invalid}}\n{second}\n{{\"start\":");
+        state.files.insert(
+            "/.crosspoint/reading_sessions.jsonl".into(),
+            log.into_bytes(),
+        );
+        state
+            .files
+            .insert("/Vocabulary.txt".into(), format!("{lookup}\n").into_bytes());
+    }
+
+    let caps = mcp.ok("get_capabilities", json!({}));
+    assert!(
+        caps["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("epaper_export_vocabulary"))
+    );
+    let history = mcp.ok("get_reading_history", json!({"limit":1}));
+    assert_eq!(history["session_count"], 2);
+    assert_eq!(history["sessions"][0]["title"], "Another");
+    assert_eq!(history["next_offset"], 1);
+    assert_eq!(history["invalid_lines"], 1);
+    assert_eq!(history["incomplete_tail"], true);
+    assert!(!history.to_string().contains(&"b".repeat(32)));
+    let stats = mcp.ok(
+        "get_reading_stats",
+        json!({
+            "device_path":"/books/First.txt","start_date":"2026-01-02","end_date":"2026-01-02"
+        }),
+    );
+    assert_eq!(
+        stats["daily"],
+        json!([{"date":"2026-01-02","active_seconds":20}])
+    );
+    assert_eq!(stats["active_seconds"], 20);
+    assert_eq!(
+        mcp.call("get_reading_stats", json!({"start_date":"2026-02-30"}))["code"],
+        "INVALID_DATE_RANGE"
+    );
+    let exported = mcp.ok(
+        "export_vocabulary",
+        json!({"word":"READ","format":"tsv","output_name":"words.tsv"}),
+    );
+    assert_eq!(exported["lookups"][0], lookup);
+    assert_eq!(
+        fs::read_to_string(root.path().join("exports/words.tsv")).unwrap(),
+        "reading\tlook at written words\n"
+    );
+    let changed = mcp.ok(
+        "update_settings",
+        json!({
+            "values":{"vocabularyHistoryEnabled":true,"sideButtonFollowOrientation":true},
+            "baseline":{"vocabularyHistoryEnabled":false}
+        }),
+    );
+    assert_eq!(
+        changed["changes"]["vocabularyHistoryEnabled"]["current"],
+        true
+    );
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.files.insert(
+            "/.crosspoint/settings.json".into(),
+            br#"{"language":"EN"}"#.to_vec(),
+        );
+        for size in [8, 10] {
+            state
+                .files
+                .insert(format!("/.fonts/Fixture/fixture_{size}.cpfont"), vec![1]);
+        }
+    }
+    let ui_font = json!({"values":{"uiFontFamilyName":"Fixture"}});
+    assert_eq!(
+        mcp.call("update_system_settings_file", ui_font.clone())["code"],
+        "SETTINGS_VALUE_UNSUPPORTED"
+    );
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/.fonts/Fixture/fixture_12.cpfont".into(), vec![1]);
+    let font = mcp.ok("update_system_settings_file", ui_font);
+    assert_eq!(font["changes"]["uiFontFamilyName"]["requested"], "Fixture");
+    reader.state.lock().unwrap().version = "2.1.0-rc+0123456";
+    assert_eq!(
+        mcp.call("get_reading_history", json!({}))["code"],
+        "READING_DATA_UNSUPPORTED"
+    );
+}
+
+#[test]
+fn backs_up_and_restores_system_settings_with_a_restart_boundary() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let path = "/.crosspoint/settings.json";
+    let original = json!({
+        "language":"EN","frontButtonBack":0,"frontButtonConfirm":1,"frontButtonLeft":2,"frontButtonRight":3,
+        "unknownFirmwareKey":{"opaque":"sdk-test-private-value"}
+    });
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert(path.into(), original.to_string().into_bytes());
+    let mut args = json!({"values":{"language":"FR","frontButtonBack":1,"frontButtonConfirm":0,"keyboardLayouts":3}});
+    let preview = mcp.ok("update_system_settings_file", args.clone());
+    assert_eq!(preview["changes"]["language"]["requested"], "FR");
+    assert!(!preview.to_string().contains("sdk-test-private-value"));
+    assert!(
+        fs::read_dir(root.path().join("exports"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        mcp.call(
+            "update_system_settings_file",
+            json!({"values":{"frontButtonBack":1}})
+        )["code"],
+        "INVALID_BUTTON_MAPPING"
+    );
+    assert_eq!(
+        mcp.call(
+            "update_system_settings_file",
+            json!({"values":{"keyboardLayouts":512}})
+        )["code"],
+        "SETTINGS_VALUE_UNSUPPORTED"
+    );
+    args["preview"] = json!(false);
+    args["confirmed"] = json!(true);
+    args["base_sha256"] = json!("0".repeat(64));
+    assert_eq!(
+        mcp.call("update_system_settings_file", args.clone())["code"],
+        "SETTINGS_FILE_CONFLICT"
+    );
+    args["base_sha256"] = preview["base_sha256"].clone();
+    let applied = mcp.ok("update_system_settings_file", args);
+    assert_eq!(applied["verified"], true);
+    assert_eq!(applied["pending_reboot"], true);
+    assert_eq!(
+        mcp.ok("get_status", json!({}))["settings_reboot_pending"],
+        true
+    );
+    {
+        let state = reader.state.lock().unwrap();
+        let saved: Value = serde_json::from_slice(&state.files[path]).unwrap();
+        assert_eq!(saved["language"], "FR");
+        assert_eq!(saved["unknownFirmwareKey"], original["unknownFirmwareKey"]);
+    }
+    let backup = applied["backup_id"].as_str().unwrap();
+    let backup_path = root.path().join(format!("exports/settings-{backup}.json"));
+    assert_eq!(
+        fs::read_to_string(backup_path).unwrap(),
+        original.to_string()
+    );
+    drop(mcp);
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let result = mcp.call("update_settings", json!({"values":{"screenInverted":true}}));
+    assert_eq!(result["code"], "SETTINGS_REBOOT_PENDING");
+    assert!(reader.state.lock().unwrap().writes.is_empty());
+    reader.state.lock().unwrap().uptime = 2;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.path().join(format!("state/settings-{DEVICE}.lock")))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(
+        mcp.call("update_settings", json!({"values":{"screenInverted":true}}))["code"],
+        "SETTINGS_BUSY"
+    );
+    drop(lock);
+    let mut args = json!({"backup_id":backup});
+    let restore = mcp.ok("update_system_settings_file", args.clone());
+    assert_eq!(restore["pending_reboot"], false);
+    assert_eq!(restore["changes"]["language"]["requested"], "EN");
+    args["preview"] = json!(false);
+    args["confirmed"] = json!(true);
+    args["base_sha256"] = restore["base_sha256"].clone();
+    assert_eq!(
+        mcp.ok("update_system_settings_file", args)["verified"],
+        true
+    );
+    let state = reader.state.lock().unwrap();
+    let restored: Value = serde_json::from_slice(&state.files[path]).unwrap();
+    assert_eq!(restored, original);
+}
+
+#[test]
+fn installs_a_verified_alpha_overlay_and_keeps_the_original_backup() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let source = root.path().join("uploads/overlay.png");
+    let fixture = image::RgbaImage::from_fn(20, 30, |x, _| {
+        image::Rgba(if x < 10 {
+            [255, 0, 0, 0]
+        } else {
+            [0, 0, 0, 128]
+        })
+    });
+    fixture.save(&source).unwrap();
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/sleep-overlay.bmp".into(), SLEEP.to_vec());
+    let mut args = json!({"local_path":source,"mode":"cover_transparent"});
+    let preview = mcp.ok("set_sleep_overlay", args.clone());
+    assert_eq!(preview["device_image"]["bits_per_pixel"], 32);
+    assert_eq!(preview["file_verified"], false);
+    assert_eq!(
+        reader.state.lock().unwrap().files["/sleep-overlay.bmp"],
+        SLEEP
+    );
+    args["preview"] = json!(false);
+    assert_eq!(
+        mcp.call("set_sleep_overlay", args.clone())["code"],
+        "TARGET_EXISTS"
+    );
+    args["replace"] = json!(true);
+    let applied = mcp.ok("set_sleep_overlay", args);
+    assert_eq!(applied["file_verified"], true);
+    assert_eq!(applied["mode_verified"], true);
+    assert_eq!(applied["pending_device_confirmation"], true);
+    let state = reader.state.lock().unwrap();
+    assert_eq!(state.settings["sleepScreen"], 8);
+    let bmp = &state.files["/sleep-overlay.bmp"];
+    assert_eq!(&bmp[28..30], &32u16.to_le_bytes());
+    assert_eq!(bmp[57], 0);
+    assert_eq!(bmp[54 + 500 * 4 + 3], 128);
+    let backups: Vec<_> = fs::read_dir(root.path().join("exports"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("overlay-backup-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(backups[0].path()).unwrap(), SLEEP);
+}
+
+#[test]
+fn checks_published_firmware_before_staging() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let source = root.path().join("uploads/update.bin");
+    fs::write(&source, b"\xe9test image").unwrap();
+    let mut args = json!({"local_path":source,"target_version":"2.1.0rc"});
+    assert_eq!(
+        mcp.call("stage_firmware_update", args.clone())["code"],
+        "FIRMWARE_CHECKSUM_MISMATCH"
+    );
+    args["target_version"] = json!("crossink-v2.0.0");
+    assert_eq!(
+        mcp.call("stage_firmware_update", args.clone())["code"],
+        "FIRMWARE_UNSUPPORTED"
+    );
+    assert!(!reader.state.lock().unwrap().folders.contains("/firmware"));
+
+    // Optionally exercise a real release asset without keeping a binary fixture in the repository.
+    let Some(release) = std::env::var_os("CROSSPOINT_TEST_RC_IMAGE") else {
+        return;
+    };
+    fs::copy(release, &source).unwrap();
+    args["target_version"] = json!("2.1.0rc");
+    let preview = mcp.ok("stage_firmware_update", args.clone());
+    assert_eq!(preview["bytes"], 5691680);
+    assert_eq!(preview["staged"], false);
+    assert!(!reader.state.lock().unwrap().folders.contains("/firmware"));
+    args["preview"] = json!(false);
+    assert_eq!(
+        mcp.call("stage_firmware_update", args.clone())["code"],
+        "CONFIRMATION_REQUIRED"
+    );
+    args["confirmed"] = json!(true);
+    let staged = mcp.ok("stage_firmware_update", args.clone());
+    assert_eq!(staged["staged"], true);
+    assert_eq!(staged["receipt"]["verified"], true);
+    assert_eq!(staged["pending_device_confirmation"], true);
+    assert_eq!(
+        mcp.ok("stage_firmware_update", args.clone())["receipt"]["reused"],
+        true
+    );
+    let path = staged["device_path"].as_str().unwrap();
+    reader.state.lock().unwrap().files.get_mut(path).unwrap()[4] ^= 1;
+    assert_eq!(
+        mcp.call("stage_firmware_update", args)["code"],
+        "TARGET_EXISTS"
+    );
+}
+
+#[test]
+fn reads_checksummed_crossink_totals_and_daily_snapshots() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let file = |sequence: u32, seconds: u32| {
+        let mut data = vec![0; 175];
+        data[0] = 4;
+        data[1..5].copy_from_slice(&2u32.to_le_bytes());
+        data[5..9].copy_from_slice(&seconds.to_le_bytes());
+        data[159..].fill(0xde);
+        data.extend(sequence.to_le_bytes());
+        data.extend(crc32fast::hash(&data).to_le_bytes());
+        data
+    };
+    let day = 0u32;
+    let monthly = |generation: u32, seconds: u32| {
+        let mut data = vec![0u8; 260];
+        data[..4].copy_from_slice(b"\x02DR\0");
+        data[4..8].copy_from_slice(&day.to_le_bytes());
+        data[8..12].copy_from_slice(&generation.to_le_bytes());
+        data[12..16].copy_from_slice(&seconds.to_le_bytes());
+        let checksum = data.iter().fold(2_166_136_261u32, |hash, &b| {
+            (hash ^ u32::from(b)).wrapping_mul(16_777_619)
+        });
+        data.extend(checksum.to_le_bytes());
+        data
+    };
+    let origin = "crossink-0123456789ab";
+    let daily = format!("/.crosspoint/daily_reading_{origin}");
+    let primary = format!("/.crosspoint/global_stats_{origin}.bin");
+    let backup = format!("{primary}.bak");
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.crossink = true;
+        let mut corrupt = file(3, 130);
+        corrupt[12] ^= 1;
+        state.files.insert(primary.clone(), corrupt);
+        state.files.insert(backup, file(2, 120));
+        state.folders.insert(daily.clone());
+        state
+            .files
+            .insert(format!("{daily}/2000-01.a.bin"), monthly(1, 15));
+        state
+            .files
+            .insert(format!("{daily}/2000-01.b.bin"), monthly(2, 20));
+        let path = "/books/Stats.epub";
+        state.files.insert(path.into(), vec![]);
+        let hash = path.bytes().fold(14_695_981_039_346_656_037u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+        });
+        let dir = format!("/.crosspoint/epub_{hash}");
+        state.folders.insert(dir.clone());
+        let mut book = vec![0; 91];
+        book[0] = 7;
+        book[1..3].copy_from_slice(&3u16.to_le_bytes());
+        book[3..7].copy_from_slice(&70u32.to_le_bytes());
+        book[11] = 1;
+        state
+            .files
+            .insert(format!("{dir}/stats_v7_{origin}.bin"), book);
+    }
+    let stats = mcp.ok("get_reading_stats", json!({}));
+    assert_eq!(stats["session_count"], 2);
+    assert_eq!(stats["active_seconds"], 120);
+    assert_eq!(stats["recovery_slot"], true);
+    assert_eq!(stats["checksum_verified"], true);
+    assert!(!stats.to_string().contains(origin));
+    let stats = mcp.ok(
+        "get_reading_stats",
+        json!({"device_path":"/books/stats.epub"}),
+    );
+    assert_eq!(stats["completed"], true);
+    assert_eq!(stats["active_seconds"], 70);
+    assert_eq!(stats["device_path"], "/books/Stats.epub");
+    let stats = mcp.ok(
+        "get_reading_stats",
+        json!({"start_date":"2000-01-01","end_date":"2000-01-01"}),
+    );
+    assert_eq!(
+        stats["daily"],
+        json!([{"date":"2000-01-01","active_seconds":20}])
+    );
+    reader.state.lock().unwrap().files.insert(
+        "/.crosspoint/global_stats_crossink-abcdef012345.bin".into(),
+        file(4, 999),
+    );
+    assert_eq!(
+        mcp.call("get_reading_stats", json!({}))["code"],
+        "STATS_ORIGIN_AMBIGUOUS"
+    );
 }
