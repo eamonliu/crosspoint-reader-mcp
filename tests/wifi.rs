@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Cursor, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -134,6 +134,7 @@ impl Drop for Mcp {
 
 struct State {
     id: String,
+    model: &'static str,
     version: &'static str,
     uptime: u32,
     folders: BTreeSet<String>,
@@ -152,6 +153,7 @@ impl State {
     fn new() -> Self {
         Self {
             id: DEVICE.into(),
+            model: "X3",
             version: "2.0.0",
             uptime: 300,
             folders: [
@@ -201,7 +203,7 @@ impl State {
             ("GET", "/api/status") => {
                 assert_eq!(req.get("plugin").as_deref(), Some("cp-link-mcp"));
                 json(
-                    json!({"firmwareFamily":"crosspoint","version":self.version,"device":"X3","mode":"STA","deviceId":self.id,"rssi":-53,"uptime":self.uptime}),
+                    json!({"firmwareFamily":"crosspoint","version":self.version,"device":self.model,"mode":"STA","deviceId":self.id,"rssi":-53,"uptime":self.uptime}),
                 )
             }
             ("GET", "/api/status-bars") if self.crossink => json(json!({"layouts":[]})),
@@ -1801,5 +1803,239 @@ fn reads_checksummed_crossink_totals_and_daily_snapshots() {
     assert_eq!(
         mcp.call("get_reading_stats", json!({}))["code"],
         "STATS_ORIGIN_AMBIGUOUS"
+    );
+}
+
+fn epub_fixture(signed: bool) -> Vec<u8> {
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut write = |path: &str, bytes: &[u8], compression| {
+        zip.start_file(
+            path,
+            SimpleFileOptions::default().compression_method(compression),
+        )
+        .unwrap();
+        zip.write_all(bytes).unwrap();
+    };
+    write(
+        "mimetype",
+        b"application/epub+zip",
+        CompressionMethod::Stored,
+    );
+    let entries = [
+        ("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.as_slice()),
+        ("EPUB/book.opf", br#"<opf:package xmlns:opf="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" unique-identifier="book-id" version="3.0"><opf:metadata><dc:identifier id="book-id">urn:uuid:fixture</dc:identifier><dc:title>Test title</dc:title></opf:metadata><opf:manifest>
+<opf:item href="art/My%20Cover.png" id="cover" media-type="image/png" properties="cover-image"/>
+<opf:item id="legacy-image" href="art/My%20Cover.jpg" media-type="image/jpeg"/>
+<opf:item id="font" media-type="font/otf" href="fonts/font.dat"/>
+<opf:item id="content" href="text/chapter.xhtml" media-type="application/xhtml+xml" properties="svg scripted"/>
+<opf:item id="css" href="css/book.css" media-type="text/css"/>
+<opf:item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+</opf:manifest><opf:spine toc="toc"><opf:itemref idref="content"/></opf:spine></opf:package>"#.as_slice()),
+        ("EPUB/text/chapter.xhtml", br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><head><title>Chapter</title><link href="../css/book.css" rel="stylesheet"/><style>@font-face { font-family: sample; src:url(data:font/otf;base64,AAA) }</style></head><body><!-- discard this comment -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" aria-label="Book cover"><image xlink:href="../art/My%20Cover.png"/></svg>
+<img src="../art/My%20Cover.png?key=1&amp;keep=2#cover" alt="Image" width="600" height="600"/>
+<p>My Cover.png is part of the book text.</p>
+</body></html>"#.as_slice()),
+        ("EPUB/css/book.css", b"@font-face{font-family: sample;src:url(../fonts/font.dat)} body{background-image:url('../art/My%20Cover.png')} .remote{background-image:url(https://example.org/My%20Cover.png)}".as_slice()),
+        ("EPUB/toc.ncx", br#"<ncx><head><meta name="dtb:uid" content="old-id"/></head><navMap/></ncx>"#.as_slice()),
+        ("EPUB/fonts/font.dat", b"embedded font bytes".as_slice()),
+        ("META-INF/encryption.xml", br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:e="http://www.w3.org/2001/04/xmlenc#"><e:EncryptedData><e:CipherData><e:CipherReference URI="EPUB/fonts/font.dat"/></e:CipherData></e:EncryptedData></encryption>"#.as_slice()),
+        ("EPUB/art/My Cover.jpg", b"unsupported image bytes".as_slice()),
+    ];
+    for (name, bytes) in entries {
+        write(name, bytes, CompressionMethod::Deflated);
+    }
+    if signed {
+        write(
+            "META-INF/signatures.xml",
+            b"<signatures/>",
+            CompressionMethod::Deflated,
+        );
+    }
+    let pixels = image::RgbaImage::from_fn(720, 720, |x, _| {
+        if x < 350 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 0])
+        }
+    });
+    let mut image_data = Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut image_data, image::ImageFormat::Png)
+        .unwrap();
+    write(
+        "EPUB/art/My Cover.png",
+        &image_data.into_inner(),
+        CompressionMethod::Deflated,
+    );
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn optimizes_epub_on_upload_and_preserves_original_when_disabled() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let source = root.path().join("uploads/Fixture.epub");
+    let original = epub_fixture(false);
+    fs::write(&source, &original).unwrap();
+    let result = mcp.call("upload_ebook", json!({"local_path":source}));
+    assert_eq!(result["state"], "completed", "{result}");
+    let data = &result["data"];
+    assert_eq!(data["checksum_verified"], true);
+    let report = &data["epub_optimization"];
+    assert_eq!(report["state"], "optimized");
+    assert_eq!(report["profile"], "X3");
+    assert_eq!(report["images_converted"], 1);
+    assert_eq!(report["images_preserved"], 1);
+    assert_eq!(report["embedded_fonts_removed"], 1);
+    assert_eq!(report["original_bytes"], original.len());
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    let uploaded = reader.state.lock().unwrap().files["/books/Fixture.epub"].clone();
+    use sha2::{Digest, Sha256};
+    assert_eq!(data["total_bytes"], uploaded.len());
+    assert_eq!(result["sha256"], format!("{:x}", Sha256::digest(&uploaded)));
+    assert_eq!(
+        report["original_sha256"],
+        format!("{:x}", Sha256::digest(&original))
+    );
+    let mut archive = zip::ZipArchive::new(Cursor::new(uploaded)).unwrap();
+    {
+        let mut mime = archive.by_index(0).unwrap();
+        assert_eq!(mime.name().unwrap(), "mimetype");
+        assert_eq!(mime.compression(), zip::CompressionMethod::Stored);
+        let mut contents = String::new();
+        mime.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "application/epub+zip");
+    }
+    for name in [
+        "META-INF/encryption.xml",
+        "EPUB/fonts/font.dat",
+        "EPUB/art/My Cover.png",
+    ] {
+        assert!(archive.by_name(name).is_err(), "{name}");
+    }
+    let mut read = |path| {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(path)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    };
+    let jpg = read("EPUB/art/My Cover-optimized-1.jpg");
+    assert_eq!(read("EPUB/art/My Cover.jpg"), b"unsupported image bytes");
+    let rendered = image::load_from_memory_with_format(&jpg, image::ImageFormat::Jpeg).unwrap();
+    assert_eq!(rendered.color(), image::ColorType::L8);
+    let rendered = rendered.into_luma8();
+    assert_eq!(rendered.dimensions(), (528, 528));
+    assert!((74..=78).contains(&rendered.get_pixel(150, 100).0[0]));
+    assert_eq!(rendered.get_pixel(450, 100).0[0], 255);
+
+    let opf = String::from_utf8(read("EPUB/book.opf")).unwrap();
+    let opf = roxmltree::Document::parse(&opf).unwrap();
+    let cover = opf
+        .descendants()
+        .find(|n| n.attribute("id") == Some("cover"))
+        .unwrap();
+    assert_eq!(cover.attribute("media-type"), Some("image/jpeg"));
+    assert_eq!(
+        cover.attribute("href"),
+        Some("art/My%20Cover-optimized-1.jpg")
+    );
+    assert!(
+        opf.descendants()
+            .any(|n| n.attribute("content") == Some("cover"))
+    );
+    let chapter = opf
+        .descendants()
+        .find(|n| n.attribute("id") == Some("content"))
+        .unwrap();
+    assert_eq!(chapter.attribute("properties"), Some("scripted"));
+    let xhtml = String::from_utf8(read("EPUB/text/chapter.xhtml")).unwrap();
+    let content = roxmltree::Document::parse(&xhtml).unwrap();
+    let images: Vec<_> = content
+        .descendants()
+        .filter(|n| n.has_tag_name(("http://www.w3.org/1999/xhtml", "img")))
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].attribute("alt"), Some("Book cover"));
+    assert_eq!(
+        images[1].attribute("src"),
+        Some("../art/My%20Cover-optimized-1.jpg?key=1&keep=2#cover")
+    );
+    assert!(images[1].attribute("width").is_none());
+    assert!(!xhtml.contains("discard this comment"));
+    assert!(!xhtml.contains("@font-face"));
+    assert!(xhtml.contains("My Cover.png is part of the book text."));
+    let css = String::from_utf8(read("EPUB/css/book.css")).unwrap();
+    assert!(css.contains("My%20Cover-optimized-1.jpg"));
+    assert!(css.contains("https://example.org/My%20Cover.png"));
+    assert!(!css.contains("@font-face"));
+    assert!(
+        String::from_utf8(read("EPUB/toc.ncx"))
+            .unwrap()
+            .contains("urn:uuid:fixture")
+    );
+
+    let unchanged = mcp.ok(
+        "upload_ebook",
+        json!({"local_path":source,"target_subdir":"raw","optimize_epub":false}),
+    );
+    assert_eq!(unchanged["epub_optimization"]["state"], "disabled");
+    assert_eq!(
+        reader.state.lock().unwrap().files["/books/raw/Fixture.epub"],
+        original
+    );
+
+    reader.state.lock().unwrap().model = "X4";
+    let x4 = mcp.ok(
+        "upload_ebook",
+        json!({"local_path":source,"target_subdir":"x4"}),
+    );
+    assert_eq!(x4["epub_optimization"]["profile"], "X4");
+    assert_eq!(x4["epub_optimization"]["max_image_width"], 480);
+    let uploaded = reader.state.lock().unwrap().files["/books/x4/Fixture.epub"].clone();
+    let mut archive = zip::ZipArchive::new(Cursor::new(uploaded)).unwrap();
+    let mut jpeg = Vec::new();
+    archive
+        .by_name("EPUB/art/My Cover-optimized-1.jpg")
+        .unwrap()
+        .read_to_end(&mut jpeg)
+        .unwrap();
+    assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 480);
+}
+
+#[test]
+fn signed_epub_requires_explicit_opt_out_before_upload() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let signed = epub_fixture(true);
+    let source = root.path().join("uploads/Signed.epub");
+    fs::write(&source, &signed).unwrap();
+    let result = mcp.call(
+        "upload_ebook",
+        json!({"local_path":source,"target_subdir":"signed"}),
+    );
+    assert_eq!(result["code"], "EPUB_SIGNED");
+    assert!(
+        !reader
+            .state
+            .lock()
+            .unwrap()
+            .folders
+            .contains("/books/signed")
+    );
+    mcp.ok(
+        "upload_ebook",
+        json!({"local_path":source,"target_subdir":"signed","optimize_epub":false}),
+    );
+    assert_eq!(
+        reader.state.lock().unwrap().files["/books/signed/Signed.epub"],
+        signed
     );
 }

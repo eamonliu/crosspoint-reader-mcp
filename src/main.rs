@@ -1,3 +1,4 @@
+mod epub;
 mod files;
 mod font;
 mod mcp;

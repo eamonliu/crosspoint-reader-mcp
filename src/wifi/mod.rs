@@ -655,6 +655,18 @@ impl Wifi {
         if s.device_id.is_none() {
             return Err(missing_id());
         }
+        let (source, optimization) = if files::extension(&source.name) == "epub" {
+            if flag(args, "optimize_epub", true) {
+                let (source, report) = crate::epub::optimize(source, &s.device, cancel).await?;
+                let mut data = json!(report);
+                data["state"] = json!("optimized");
+                (source, Some(data))
+            } else {
+                (source, Some(json!({"state":"disabled"})))
+            }
+        } else {
+            (source, None)
+        };
         let digest = files::digest(&source.bytes);
         let size = source.bytes.len();
         self.ensure_folders(&s, parent, cancel).await?;
@@ -710,6 +722,7 @@ impl Wifi {
         result["rel_path"] = json!(relative);
         result["total_bytes"] = json!(size);
         result["sha256"] = json!(digest);
+        optional(&mut result["data"], "epub_optimization", optimization);
         match verified {
             Ok(()) => {
                 result["bytes_transferred"] = json!(size);

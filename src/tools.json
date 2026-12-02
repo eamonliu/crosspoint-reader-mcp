@@ -120,7 +120,7 @@
   },
   {
     "name": "epaper_upload_ebook",
-    "description": "Upload a new book over Wi-Fi and verify its source and SD copy match.",
+    "description": "Upload a new book over Wi-Fi and verify the SD copy. EPUBs are optimized for the reader by default. Set optimize_epub to false to upload an EPUB verbatim or preserve embedded fonts.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -133,6 +133,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 192
+        },
+        "optimize_epub": {
+          "type": "boolean",
+          "default": true,
+          "description": "Optimize EPUB images for the reader and remove embedded fonts. Set false to preserve the original EPUB bytes. Other formats are uploaded unchanged."
         },
         "overwrite": {
           "type": "boolean",
