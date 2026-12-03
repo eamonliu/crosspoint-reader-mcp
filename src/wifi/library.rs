@@ -319,7 +319,7 @@ impl Wifi {
                 );
             }
         }
-        let s = self.connect(cancel).await?;
+        let s = self.connect(ctx).await?;
         if s.device_id.as_deref() != Some(plan.device_id.as_str()) {
             return Err(Error::new(
                 "DEVICE_CHANGED",

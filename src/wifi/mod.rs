@@ -1,6 +1,7 @@
 mod assets;
 mod credentials;
 mod dictionary;
+mod discovery;
 mod firmware;
 mod library;
 mod observations;
@@ -15,6 +16,7 @@ use crate::{
     model::{self, Error, Result, cancellable, check, flag, text},
 };
 use bytes::Bytes;
+use crosspoint_desktop_status::{Device, Phase, Reachability};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -29,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const HOST: &str = "crosspoint.local";
-const GUIDE: &str = "On the reader, open File Transfer → Join a Network and leave that screen open. Put the computer on the same local network with internet access for the AI client. Check that the VPN, firewall and router allow local mDNS (UDP 5353) and that guest or client isolation is off. Open http://crosspoint.local in a browser to verify File Transfer, then call epaper_discover_devices again.";
+const GUIDE: &str = "On the reader, open File Transfer → Join a Network and leave that screen open. Put the computer on the same local network with internet access for the AI client. Check that the VPN, firewall and router allow local discovery (mDNS UDP 5353 and CrossPoint UDP 8134) and that guest or client isolation is off. Open the IP address shown on the reader to verify File Transfer. If discovery still fails, set CROSSPIONT_WIFI_ADDRESS to that address.";
 const TRANSFER: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
@@ -70,7 +72,7 @@ pub struct Wifi {
 fn no_reader() -> Error {
     Error::new(
         "NO_DEVICE_FOUND",
-        format!("No reader was discovered via mDNS. {GUIDE}"),
+        format!("No reader responded to the local connection check. {GUIDE}"),
     )
 }
 fn unavailable() -> Error {
@@ -185,20 +187,7 @@ impl Wifi {
         let addresses = if let Some(addr) = self.fixed {
             vec![addr]
         } else {
-            cancellable(cancel, async {
-                let lookup =
-                    tokio::time::timeout(Duration::from_millis(3500), lookup_reader()).await;
-                let mut seen = HashSet::new();
-                Ok(match lookup {
-                    Ok(Ok(addrs)) => addrs
-                        .into_iter()
-                        .filter(|ip| ip.is_ipv4() && seen.insert(*ip))
-                        .take(16)
-                        .collect(),
-                    _ => Vec::new(),
-                })
-            })
-            .await?
+            cancellable(cancel, async { Ok(discovery::addresses().await) }).await?
         };
         let readers =
             futures_util::future::join_all(addresses.into_iter().map(|addr| async move {
@@ -249,8 +238,38 @@ impl Wifi {
         Ok(status)
     }
 
-    async fn connect(&self, cancel: &CancellationToken) -> Result<Status> {
-        let readers = self.find(cancel).await?;
+    fn observe_reader(&self, ctx: &Context, status: &Status, alias: Option<&str>) {
+        if ctx.desktop.is_none() {
+            return;
+        }
+        let alias = alias.map(str::to_owned).or_else(|| {
+            status
+                .device_id
+                .as_deref()
+                .and_then(|id| self.alias(id).ok().flatten())
+        });
+        ctx.observe(Device::new(
+            Reachability::Reachable,
+            alias.as_deref().unwrap_or(&status.device),
+            status.device_id.as_deref(),
+            None,
+        ));
+    }
+
+    pub fn observe_error(&self, ctx: &Context, code: &str) {
+        if ctx.desktop.is_none() {
+            return;
+        }
+        let reachability = match code {
+            "NO_DEVICE_FOUND" => Reachability::NotFound,
+            "SELECTED_DEVICE_NOT_FOUND" => Reachability::SelectedMissing,
+            "WIFI_UNAVAILABLE" | "DEVICE_CHANGED" => Reachability::Unreachable,
+            _ => return,
+        };
+        ctx.observe(Device::new(reachability, "", None, None));
+    }
+
+    fn reader_choice(&self, readers: &[Status]) -> Result<usize> {
         let selected = self.host.read("selected")?;
         let id = selected
             .as_ref()
@@ -266,17 +285,39 @@ impl Wifi {
         if readers.is_empty() {
             return Err(no_reader());
         }
-        let mut readers = readers
-            .into_iter()
-            .filter(|s| id.is_none() || s.device_id.as_deref() == id);
-        let status = readers.next().ok_or_else(|| Error::new("SELECTED_DEVICE_NOT_FOUND",
+        let mut matches = readers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| id.is_none() || s.device_id.as_deref() == id);
+        let (index, _) = matches.next().ok_or_else(|| Error::new("SELECTED_DEVICE_NOT_FOUND",
             format!("The selected reader was not found. Use epaper_discover_devices and epaper_select_device to choose another reader. {GUIDE}")))?;
-        if readers.next().is_some() {
+        if matches.next().is_some() {
             return Err(Error::new(
                 "MULTIPLE_DEVICES",
                 "Use epaper_discover_devices and epaper_select_device to choose one reader",
             ));
         }
+        Ok(index)
+    }
+
+    async fn connect(&self, ctx: &Context) -> Result<Status> {
+        let mut readers = self.find(&ctx.cancel).await?;
+        let index = match self.reader_choice(&readers) {
+            Ok(index) => index,
+            Err(error) => {
+                if error.code == "MULTIPLE_DEVICES" {
+                    ctx.observe(Device::new(
+                        Reachability::Multiple,
+                        "",
+                        None,
+                        Some(readers.len() as u8),
+                    ));
+                }
+                return Err(error);
+            }
+        };
+        let status = readers.swap_remove(index);
+        self.observe_reader(ctx, &status, None);
         Ok(status)
     }
 
@@ -311,18 +352,45 @@ impl Wifi {
             .transpose()
     }
 
-    async fn discover(&self, cancel: &CancellationToken) -> Result {
-        let mut devices = Vec::new();
-        for s in self.find(cancel).await? {
+    async fn discover(&self, ctx: &Context) -> Result {
+        let readers = self.find(&ctx.cancel).await?;
+        let mut devices = Vec::with_capacity(readers.len());
+        for s in &readers {
             let mut device =
-                json!({"hostname":HOST,"ip":endpoint_ip(&s),"model":s.device,"firmware":s.version});
+                json!({"hostname":HOST,"ip":endpoint_ip(s),"model":s.device,"firmware":s.version});
             if let Some(id) = &s.device_id {
                 device["device_id"] = json!(id);
                 optional(&mut device, "alias", self.alias(id)?);
             }
             devices.push(device);
         }
-        let result = completed(None, json!({"devices":devices}));
+        let selection = match self.reader_choice(&readers) {
+            Ok(index) => {
+                self.observe_reader(ctx, &readers[index], devices[index]["alias"].as_str());
+                json!({"state":"ready","device_index":index})
+            }
+            Err(error) => {
+                let state = match error.code.as_str() {
+                    "NO_DEVICE_FOUND" => "not_found",
+                    "MULTIPLE_DEVICES" => {
+                        ctx.observe(Device::new(
+                            Reachability::Multiple,
+                            "",
+                            None,
+                            Some(readers.len() as u8),
+                        ));
+                        "multiple"
+                    }
+                    "SELECTED_DEVICE_NOT_FOUND" => {
+                        ctx.observe(Device::new(Reachability::SelectedMissing, "", None, None));
+                        "selected_missing"
+                    }
+                    _ => "unavailable",
+                };
+                json!({"state":state})
+            }
+        };
+        let result = completed(None, json!({"devices":devices,"selection":selection}));
         Ok(if devices.is_empty() {
             no_reader().annotate(result)
         } else {
@@ -330,7 +398,8 @@ impl Wifi {
         })
     }
 
-    async fn select(&self, id: &str, cancel: &CancellationToken) -> Result {
+    async fn select(&self, id: &str, ctx: &Context) -> Result {
+        let cancel = &ctx.cancel;
         let readers = self.find(cancel).await?;
         if readers.is_empty() {
             return Err(no_reader());
@@ -352,6 +421,7 @@ impl Wifi {
         self.host.save("selected", &json!({"id":id}))?;
         let mut data = json!({"hostname":HOST});
         optional(&mut data, "alias", self.alias(id)?);
+        self.observe_reader(ctx, s, data["alias"].as_str());
         Ok(completed(Some(s), data))
     }
 
@@ -651,12 +721,13 @@ impl Wifi {
         files::relative(&relative, Some("books"))?;
         let target = format!("/books/{relative}");
         let (parent, _) = files::split(&target);
-        let s = self.connect(cancel).await?;
+        let s = self.connect(ctx).await?;
         if s.device_id.is_none() {
             return Err(missing_id());
         }
         let (source, optimization) = if files::extension(&source.name) == "epub" {
             if flag(args, "optimize_epub", true) {
+                ctx.phase(Phase::Preparing);
                 let (source, report) = crate::epub::optimize(source, &s.device, cancel).await?;
                 let mut data = json!(report);
                 data["state"] = json!("optimized");
@@ -700,18 +771,18 @@ impl Wifi {
                     "CrossPoint did not acknowledge the Wi-Fi upload",
                 ));
             }
+            ctx.phase(Phase::Verifying);
             self.verify(&s, &target, size, &digest, cancel).await?;
-            if self
+            let current = self
                 .status(&s.origin, Duration::from_secs(15), cancel)
-                .await?
-                .device_id
-                != s.device_id
-            {
+                .await?;
+            if current.device_id != s.device_id {
                 return Err(Error::unknown(
                     "DEVICE_CHANGED",
                     "The reader changed before upload verification completed",
                 ));
             }
+            self.observe_reader(ctx, &current, None);
             Ok(())
         }
         .await;
@@ -730,11 +801,14 @@ impl Wifi {
             }
             Err(e) if e.code == "TARGET_EXISTS" => Err(e),
             Err(e) if e.state == "unknown" => Ok(e.annotate(result)),
-            Err(_) => Ok(Error::unknown(
-                "WIFI_UPLOAD_UNCERTAIN",
-                "The Wi-Fi upload could not be verified. Inspect the destination before retrying",
-            )
-            .annotate(result)),
+            Err(error) => {
+                self.observe_error(ctx, &error.code);
+                Ok(Error::unknown(
+                    "WIFI_UPLOAD_UNCERTAIN",
+                    "The Wi-Fi upload could not be verified. Inspect the destination before retrying",
+                )
+                .annotate(result))
+            }
         }
     }
 
@@ -742,8 +816,8 @@ impl Wifi {
         let cancel = &ctx.cancel;
         check(cancel)?;
         match name {
-            "epaper_discover_devices" => return self.discover(cancel).await,
-            "epaper_select_device" => return self.select(text(args, "device_id"), cancel).await,
+            "epaper_discover_devices" => return self.discover(ctx).await,
+            "epaper_select_device" => return self.select(text(args, "device_id"), ctx).await,
             "epaper_reading_profile_list" => {
                 return Ok(completed(None, json!({"profiles":self.host.profiles()?})));
             }
@@ -751,10 +825,10 @@ impl Wifi {
             "epaper_upload_ebook" => return self.upload_book(args, ctx).await,
             "epaper_apply_library_plan" => return self.apply_plan(args, ctx).await,
             "epaper_install_font" => return self.install_font(args, ctx).await,
-            "epaper_reading_profile_apply" => return self.apply_profile(args, cancel).await,
+            "epaper_reading_profile_apply" => return self.apply_profile(args, ctx).await,
             _ => {}
         }
-        let s = self.connect(cancel).await?;
+        let s = self.connect(ctx).await?;
         match name {
             "epaper_get_capabilities" => self.capabilities(&s, cancel).await,
             "epaper_get_status" => {
@@ -770,6 +844,7 @@ impl Wifi {
             "epaper_set_device_alias" => {
                 let id = s.device_id.as_ref().ok_or_else(missing_id)?;
                 self.host.save(&format!("alias-{id}"), &args["alias"])?;
+                self.observe_reader(ctx, &s, args["alias"].as_str());
                 Ok(completed(Some(&s), json!({"alias":args["alias"]})))
             }
             "epaper_list_files" => self.list(&s, args, cancel).await,
@@ -876,57 +951,6 @@ fn endpoint_ip(s: &Status) -> &str {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
-async fn lookup_reader() -> std::io::Result<Vec<SocketAddr>> {
-    tokio::task::spawn_blocking(|| {
-        use std::{ffi::CString, net::Ipv4Addr, ptr};
-
-        struct AddrInfo(*mut libc::addrinfo);
-        impl Drop for AddrInfo {
-            fn drop(&mut self) {
-                // SAFETY: This list was returned by a successful getaddrinfo call.
-                unsafe { libc::freeaddrinfo(self.0) };
-            }
-        }
-
-        // CrossPoint advertises IPv4. A dual-stack lookup may wait for an AAAA record
-        // until the discovery deadline, even after the IPv4 response has arrived.
-        let hostname = CString::new(HOST).expect("valid reader hostname");
-        // SAFETY: All other addrinfo fields are optional and must be zero-initialized.
-        let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
-        hints.ai_family = libc::AF_INET;
-        hints.ai_socktype = libc::SOCK_STREAM;
-        let mut list = ptr::null_mut();
-        // SAFETY: The name is NUL-terminated, hints are initialized, and list is writable.
-        let code = unsafe { libc::getaddrinfo(hostname.as_ptr(), ptr::null(), &hints, &mut list) };
-        if code != 0 || list.is_null() {
-            return Vec::new();
-        }
-        let list = AddrInfo(list);
-        let mut addresses = Vec::new();
-        let mut current = list.0;
-        // SAFETY: The list remains live until AddrInfo drops. AF_INET entries contain sockaddr_in.
-        while let Some(entry) = unsafe { current.as_ref() } {
-            if entry.ai_family == libc::AF_INET
-                && entry.ai_addrlen as usize >= std::mem::size_of::<libc::sockaddr_in>()
-                && let Some(addr) = unsafe { entry.ai_addr.cast::<libc::sockaddr_in>().as_ref() }
-            {
-                let ip = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
-                addresses.push(SocketAddr::from((ip, 80)));
-            }
-            current = entry.ai_next;
-        }
-        addresses
-    })
-    .await
-    .map_err(std::io::Error::other)
-}
-
-#[cfg(not(unix))]
-async fn lookup_reader() -> std::io::Result<Vec<SocketAddr>> {
-    Ok(tokio::net::lookup_host((HOST, 80)).await?.collect())
-}
-
 fn target_exists() -> Error {
     Error::new("TARGET_EXISTS", "The destination already exists")
 }
@@ -974,6 +998,7 @@ async fn post_file(
     offset: usize,
     total: usize,
 ) -> Result<Response> {
+    ctx.phase(Phase::Sending);
     let boundary = format!("crosspiont-{}", Uuid::new_v4().simple());
     let mut prefix = family.map_or_else(String::new, |family| {
         format!(

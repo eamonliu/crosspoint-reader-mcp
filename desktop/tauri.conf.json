@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CrossPoint Reader",
+  "version": "0.1.4",
+  "identifier": "com.crosspoint.reader.tray",
+  "mainBinaryName": "crosspoint-reader-tray",
+  "app": { "windows": [] },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "nsis"],
+    "externalBin": ["binaries/crosspoint-reader-mcp"],
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "resources": {
+      "../LICENSE": "licenses/LICENSE",
+      "../LICENSE-FreeType": "licenses/LICENSE-FreeType",
+      "../LICENSE-crosspoint-font-builder": "licenses/LICENSE-crosspoint-font-builder",
+      "THIRD-PARTY-NOTICES.md": "licenses/THIRD-PARTY-NOTICES.md"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": { "installMode": "currentUser", "installerHooks": "installer-hooks.nsh" }
+    }
+  }
+}

@@ -2,7 +2,23 @@
 
 Manage readers running CrossPoint firmware over Wi-Fi with MCP. The server communicates with MCP clients over standard input and output. It uses the reader's built-in **File Transfer** service to access the SD card and public settings.
 
-## Quick start
+## Desktop tray
+
+Download the installer for your platform from GitHub Releases. On macOS, choose the Apple Silicon or Intel DMG and drag **CrossPoint Reader** into Applications before opening it. On Windows x64, run the current-user setup and open **CrossPoint Reader** from Start. The tray application ships with a separate MCP executable. Installed users need neither Rust nor Node.js. [GitHub Releases](https://github.com/eamonliu/crosspoint-reader-mcp/releases)
+
+The tray defaults to English. Choose a language under **Settings → Language**. Options include English, 简体中文, Français, Deutsch, Italiano, Español, 日本語, and 한국어. The change applies immediately and is saved for the next launch.
+
+If the tray icon is hard to reach, open the already-running CrossPoint Reader again from Applications or Start, then select **Find reader** in the dialog. A past check retains the reader name and the last-seen time for up to 24 hours, including across tray restarts.
+
+1. Open **Connect AI tools → Copy client configuration** in the tray. For Claude Desktop, open the local MCP configuration from Developer settings and merge the `crosspoint-reader-mcp` entry under `mcpServers`. For VS Code, run **MCP: Open User Configuration** and merge the entry under `servers`. Reload the MCP server and check that the tray reports an AI session. In VS Code, use a local session so the executable runs on this computer. Other local stdio clients can enter the copied executable and environment variables with an empty argument list.
+2. Connect the computer and reader to the same local network. On the reader, open **File Transfer → Join a Network** and leave it on that screen. In the tray, choose **Find reader**. If more than one reader is present, paste the selection prompt into the AI chat and select the intended device. If automatic discovery fails, copy the IPv4 address or IPv4:port shown on the reader and choose **Settings → Reader address**. Reload any AI clients with the new configuration. When switching back to automatic discovery, remove their existing `CROSSPIONT_WIFI_ADDRESS` entry. On macOS, if access was denied, check **System Settings → Privacy & Security → Local Network** for both the tray and the AI client.
+3. Choose **Folders → Open book uploads folder**, put a book there, and ask your AI client to send it. If your client cannot enumerate local files, paste the book's absolute path. **Book transferred and verified** means the server read the SD card copy back and confirmed its checksum. If the tray shows **Write result needs verification**, copy the read-only verification prompt back into the original chat before retrying. Handle confirmations and expired library plans in the chat that started them.
+
+The tray's default folders are `~/Library/Application Support/CrossPoint Reader/{uploads,exports,runtime}` on macOS and `%LOCALAPPDATA%\CrossPoint Reader\{uploads,exports,runtime}` on Windows. For an existing MCP configuration, replace only the executable path and add `CROSSPIONT_DESKTOP_STATUS_DIR` from the generated entry. Keep the existing upload and export roots, device address and any explicit `CROSSPIONT_STATE_DIR`. The tray's own folders and manual probe follow the desktop preferences. The AI count includes sessions that enabled desktop status and finished the MCP handshake.
+
+**Upgrade and uninstall.** Finish active operations, disconnect the MCP server in each AI client and exit the tray before upgrading. Install the new package into the existing location. To uninstall, first turn off login launch if enabled, remove the `crosspoint-reader-mcp` entry from each client, then remove the app from Applications or use Windows Installed Apps. The desktop folders, reader archives and setting backups remain available. If you move or rename the macOS app, copy the updated executable path from the tray.
+
+## Quick start without the tray
 
 1. Install Rust 1.89 or newer, a C compiler, and build tools. On macOS, use Xcode Command Line Tools. The build compiles the bundled FreeType library.
 2. Build the server and create the local file directories from the project root.
@@ -67,7 +83,8 @@ Pass `"optimize_epub": false` to upload the original bytes, including embedded f
 | `CROSSPIONT_UPLOAD_ROOTS` | Absolute directories from which the server can read local files. Separate multiple directories with `:` on macOS and Linux. |
 | `CROSSPIONT_EXPORT_ROOT` | An existing directory for local exports, specified as an absolute path. |
 | `CROSSPIONT_STATE_DIR` | An absolute directory for device selection, aliases, reading profiles, and system settings backup records. Defaults to `.crosspoint-reader-mcp` in the user's home directory. |
-| `CROSSPIONT_WIFI_ADDRESS` | An optional fixed IPv4 address, with an optional port in the form `IPv4:port`. By default, the server uses the system resolver to discover `crosspoint.local`. |
+| `CROSSPIONT_DESKTOP_STATUS_DIR` | Optional private runtime directory from the tray configuration. Set it on clients whose sessions should appear in the tray. |
+| `CROSSPIONT_WIFI_ADDRESS` | An optional fixed IPv4 address, with an optional port in the form `IPv4:port`. Automatic discovery checks IPv4 mDNS for `crosspoint.local` and CrossPoint UDP discovery (port 8134) on local broadcast interfaces. A candidate must pass the reader’s HTTP status check. |
 
 The server also accepts the original `CPLINK_*` environment variable names. With a fixed address, the server still reads the reader's identity and checks the saved device selection. If mDNS discovery fails, open the address shown on the reader's File Transfer screen in a browser on the computer to check local connectivity.
 
@@ -78,3 +95,20 @@ cargo test --locked
 ```
 
 The integration tests launch the stdio server and connect it to a local mock reader. They cover tool registration, transfer verification, library confirmations and readback, settings and reading profiles, fonts, sleep images, saved reading records, dictionary installation, and credential redaction. P2 fixtures cover RC vocabulary and session logs, CrossInk statistics slots, overlay alpha, settings restore after restart, and firmware checksum rejection. Set `CROSSPOINT_TEST_RC_IMAGE` to the absolute path of the official `crosspoint-2.1.0rc-x3-x4.bin` and run `cargo test --locked --test wifi checks_published_firmware_before_staging` to exercise positive staging and readback against the mock. Device-menu behavior and the sleep display require validation on the reader.
+
+
+## Desktop builds and release validation
+
+Build on a native macOS Intel, macOS Apple Silicon or Windows x64 host with the native C toolchain, Rust 1.93, Python 3.12 and the pinned packaging tools.
+
+```sh
+cargo install tauri-cli --version 2.13.0 --locked
+cargo install cargo-about --version 0.9.3 --locked --features cli
+python3 desktop/scripts/package.py x86_64-apple-darwin
+```
+
+Use `aarch64-apple-darwin` or `x86_64-pc-windows-msvc` on the corresponding host, and use `python` on Windows. The script stages the helper, generates dependency notices, bundles the installers and runs a stdio handshake from the installed path. Installers and checksums are written under `target/desktop-release`. macOS validation bundles use a local ad-hoc signature. Public releases use Developer ID signing and notarization. The Windows installer skips WebView2 setup because the app uses native menus and dialogs and creates no webview.
+
+For tagged releases, configure the GitHub Actions `desktop-release` environment with required reviewers and restrict its eligible refs to release tags. Supply the Developer ID certificate, password, signing identity and App Store Connect notary API key, key ID and issuer for macOS. Supply a trusted Windows signing certificate and password for Authenticode. `desktop-release.yml` builds and validates the three packages and creates a release draft. Verify the final signed packages before publishing the draft.
+
+Record the installer SHA-256, OS and architecture, tray version, Claude Desktop and VS Code versions, reader firmware, and pass/fail for each platform. On clean systems verify first launch, single instance, login launch, local-network permission denial and recovery, distinct concurrent clients, upload verification and interruption, tray exit during transfer, keyboard and screen-reader navigation, light/dark themes and high DPI. Check upgrade from the previous version and that uninstall preserves user data. Verify at least one complete upload on a physical reader before publishing.

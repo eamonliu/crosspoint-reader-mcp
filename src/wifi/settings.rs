@@ -369,7 +369,8 @@ impl Wifi {
         Ok(completed(Some(status), data))
     }
 
-    pub(super) async fn apply_profile(&self, args: &Value, cancel: &CancellationToken) -> Result {
+    pub(super) async fn apply_profile(&self, args: &Value, ctx: &super::Context) -> Result {
+        let cancel = &ctx.cancel;
         let name = text(args, "name");
         let profile = self
             .host
@@ -393,7 +394,7 @@ impl Wifi {
                 "Could not read the local reader state",
             ));
         }
-        let status = self.connect(cancel).await?;
+        let status = self.connect(ctx).await?;
         self.update_settings(
             &status,
             &profile["values"],

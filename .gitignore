@@ -3,3 +3,6 @@
 /mcp.json
 /mcp.local.json
 .DS_Store
+/desktop/binaries/crosspoint-reader-mcp-*
+/desktop/gen/
+/desktop/scripts/__pycache__/

@@ -1,7 +1,9 @@
 use crate::{
+    desktop::{self, Job},
     model::{self, Error, Result, check, text},
     wifi::Wifi,
 };
+use crosspoint_desktop_status::{Device, Phase, Publisher, label};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -27,9 +29,23 @@ pub struct Context {
     output: Messages,
     confirmations: Confirmations,
     mode_in_elicitation: bool,
+    pub desktop: Option<Publisher>,
+    job: Option<Job>,
 }
 
 impl Context {
+    pub fn phase(&self, phase: Phase) {
+        if let Some(job) = &self.job {
+            job.phase(phase, None);
+        }
+    }
+
+    pub fn observe(&self, device: Device) {
+        if let Some(publisher) = &self.desktop {
+            publisher.device(device);
+        }
+    }
+
     pub fn progress_callback(&self) -> impl Fn(usize, usize) + Send + Sync + 'static {
         let (token, cancel, last, output) = (
             self.token.clone(),
@@ -37,11 +53,15 @@ impl Context {
             self.last.clone(),
             self.output.clone(),
         );
+        let job = self.job.clone();
         move |progress, total| {
-            let Some(token) = &token else { return };
             if cancel.is_cancelled() {
                 return;
             }
+            if let Some(job) = &job {
+                job.phase(Phase::Sending, Some((progress, total)));
+            }
+            let Some(token) = &token else { return };
             let mut last = last.lock().unwrap();
             if progress < total && last.is_some_and(|time| time.elapsed() < Duration::from_secs(1))
             {
@@ -71,6 +91,7 @@ impl Context {
             .send(json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":params}))
             .is_ok()
         {
+            self.phase(Phase::AwaitingConfirmation);
             tokio::select! {
                 _ = self.cancel.cancelled() => Err(Error::cancelled()),
                 _ = tokio::time::sleep(Duration::from_secs(120)) => Err(Error::new("CONFIRMATION_REQUIRED", "The confirmation request timed out")),
@@ -87,7 +108,12 @@ impl Context {
                 "The client could not collect interactive confirmation",
             ));
         }
-        Ok(result["result"]["action"] == "accept" && result["result"]["content"][field] == true)
+        let accepted =
+            result["result"]["action"] == "accept" && result["result"]["content"][field] == true;
+        if accepted {
+            self.phase(Phase::Running);
+        }
+        Ok(accepted)
     }
 }
 
@@ -167,6 +193,8 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let catalog = Arc::new(Catalog::new()?);
     let backend = Arc::new(AsyncMutex::new(Wifi::new()?));
+    let (desktop, desktop_writer) = desktop::start().unzip();
+    let mut pending_label = None;
     let (output, mut messages) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -226,6 +254,11 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     token.cancel();
                 }
             }
+            (Some("notifications/initialized"), None) => {
+                if let (Some(publisher), Some(client)) = (&desktop, pending_label.take()) {
+                    publisher.initialized(client);
+                }
+            }
             (Some(_), None) => {}
             (None, _) => {
                 output.send(rpc_error(Value::Null, -32600, "Invalid request"))?;
@@ -233,6 +266,10 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             (Some(method), Some(id)) => {
                 let result = match method {
                     "initialize" => {
+                        if desktop.is_some() {
+                            pending_label =
+                                Some(params["clientInfo"]["name"].as_str().and_then(label));
+                        }
                         let requested = text(params, "protocolVersion");
                         let version = match requested {
                             "2024-10-07" | "2024-11-05" | "2025-03-26" | "2025-06-18"
@@ -271,10 +308,12 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                             }
                             active.insert(key.clone(), cancel.clone());
                         }
-                        let ctx = Context {
+                        let mut ctx = Context {
                             cancel,
                             form,
                             mode_in_elicitation,
+                            desktop: desktop.clone(),
+                            job: None,
                             token: params["_meta"]
                                 .get("progressToken")
                                 .filter(|t| t.is_number() || t.is_string())
@@ -291,12 +330,23 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         );
                         workers.spawn(async move {
                             let result = match catalog.validate(&name, &mut args) {
-                                Ok(()) => tokio::select! {
-                                    _ = ctx.cancel.cancelled() => Err(Error::cancelled()),
-                                    mut wifi = backend.lock() => wifi.call(&name, &args, &ctx).await,
+                                Ok(()) => {
+                                    ctx.job = ctx.desktop.as_ref().and_then(|publisher| Job::queue(publisher, &name));
+                                    tokio::select! {
+                                        _ = ctx.cancel.cancelled() => Err(Error::cancelled()),
+                                        mut wifi = backend.lock() => {
+                                            ctx.phase(Phase::Running);
+                                            let result = wifi.call(&name, &args, &ctx).await;
+                                            wifi.observe_error(&ctx, result.as_ref().map(|value| text(value, "code")).unwrap_or_else(|error| &error.code));
+                                            result
+                                        }
+                                    }
                                 },
                                 Err(e) => Err(e),
                             }.unwrap_or_else(|error| error.result());
+                            if let Some(job) = ctx.job.as_ref() {
+                                job.finish(&result);
+                            }
                             let is_error = matches!(text(&result, "state"), "failed" | "cancelled" | "unknown");
                             running.lock().unwrap().remove(&key);
                             let _ = output.send(json!({"jsonrpc":"2.0","id":id,"result":{
@@ -318,7 +368,19 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         token.cancel();
     }
     while workers.join_next().await.is_some() {}
+    if let Some(publisher) = desktop {
+        publisher.close();
+    }
     drop(output);
-    writer.await??;
+    let protocol = writer.await;
+    if let Some(writer) = desktop_writer {
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            while !writer.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+    protocol??;
     Ok(())
 }

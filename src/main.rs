@@ -1,3 +1,4 @@
+mod desktop;
 mod epub;
 mod files;
 mod font;

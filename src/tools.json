@@ -171,7 +171,7 @@
   },
   {
     "name": "epaper_discover_devices",
-    "description": "Find reachable CrossPoint readers via mDNS and return setup steps if none are found.",
+    "description": "Find reachable CrossPoint readers via local discovery and return setup steps if none are found.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -189,7 +189,7 @@
   },
   {
     "name": "epaper_select_device",
-    "description": "Select an mDNS-discovered reader by stable device ID.",
+    "description": "Select a discovered reader by stable device ID.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

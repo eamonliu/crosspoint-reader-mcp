@@ -96,6 +96,7 @@ impl Wifi {
         {
             return Ok(target_exists().annotate(completed(Some(s), data)));
         }
+        ctx.phase(super::Phase::Verifying);
         if self
             .verify(s, OVERLAY_PATH, size, &digest, cancel)
             .await

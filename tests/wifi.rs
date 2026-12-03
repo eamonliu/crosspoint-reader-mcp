@@ -17,7 +17,7 @@ const SLEEP: &[u8] = b"Original sleep screen";
 
 struct Mcp {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     received: mpsc::Receiver<Value>,
     id: u64,
     confirm: bool,
@@ -26,7 +26,19 @@ struct Mcp {
 
 impl Mcp {
     fn new(root: &Path, address: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_crosspoint-reader-mcp"))
+        Self::with_status(root, address, None)
+    }
+
+    fn with_status(root: &Path, address: &str, runtime: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crosspoint-reader-mcp"));
+        command.env_remove("CPLINK_DESKTOP_STATUS_DIR");
+        if let Some(runtime) = runtime {
+            command.env("CROSSPIONT_DESKTOP_STATUS_DIR", runtime);
+        } else {
+            command.env_remove("CROSSPIONT_DESKTOP_STATUS_DIR");
+        }
+        let mut child = command
+            .env("TOKIO_WORKER_THREADS", "2")
             .env("CROSSPIONT_TRANSPORT", "wifi")
             .env("CROSSPIONT_WIFI_ADDRESS", address)
             .env("CROSSPIONT_STATE_DIR", root.join("state"))
@@ -49,7 +61,7 @@ impl Mcp {
         });
         let mut mcp = Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             received,
             id: 0,
             confirm: true,
@@ -68,7 +80,7 @@ impl Mcp {
     }
 
     fn send(&mut self, message: Value) {
-        writeln!(self.stdin, "{message}").unwrap();
+        writeln!(self.stdin.as_mut().unwrap(), "{message}").unwrap();
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -143,6 +155,8 @@ struct State {
     writes: Vec<String>,
     lose_reply: bool,
     corrupt_download: bool,
+    upload_barrier: Option<Barrier>,
+    download_barrier: Option<Barrier>,
     deny_saved_data: bool,
     crossink: bool,
     networks: Vec<Value>,
@@ -182,6 +196,8 @@ impl State {
             writes: Vec::new(),
             lose_reply: false,
             corrupt_download: false,
+            upload_barrier: None,
+            download_barrier: None,
             deny_saved_data: false,
             crossink: false,
             networks: vec![
@@ -237,6 +253,9 @@ impl State {
                     return empty(404);
                 };
                 let mut bytes = bytes.clone();
+                if let Some(barrier) = self.download_barrier.take() {
+                    barrier.wait();
+                }
                 if self.corrupt_download && !bytes.is_empty() {
                     bytes[0] ^= 0x80;
                 }
@@ -410,6 +429,9 @@ impl State {
                     return Some((400, format!("File already exists: {name}").into_bytes()));
                 }
                 self.files.insert(path, bytes.to_vec());
+                if let Some(barrier) = self.upload_barrier.take() {
+                    barrier.wait();
+                }
                 if self.lose_reply {
                     return None;
                 }
@@ -657,7 +679,21 @@ fn manages_wifi_reader_via_stdio() {
     );
     let found = mcp.ok("discover_devices", json!({}));
     assert_eq!(found["devices"][0]["device_id"], DEVICE);
+    assert_eq!(
+        found["selection"],
+        json!({"state":"ready","device_index":0})
+    );
     mcp.ok("select_device", json!({"device_id":DEVICE}));
+    reader.state.lock().unwrap().id = "b".repeat(64);
+    assert_eq!(
+        mcp.ok("discover_devices", json!({}))["selection"]["state"],
+        "selected_missing"
+    );
+    assert_eq!(
+        mcp.call("get_status", json!({}))["code"],
+        "SELECTED_DEVICE_NOT_FOUND"
+    );
+    reader.state.lock().unwrap().id = DEVICE.to_owned();
     assert_eq!(
         mcp.ok("set_device_alias", json!({"alias":" 书房 X3 "}))["alias"],
         "书房 X3"
@@ -2038,4 +2074,210 @@ fn signed_epub_requires_explicit_opt_out_before_upload() {
         reader.state.lock().unwrap().files["/books/signed/Signed.epub"],
         signed
     );
+}
+
+struct Barrier {
+    reached: mpsc::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+
+impl Barrier {
+    fn new() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, observe) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        (
+            Self {
+                reached,
+                resume: release,
+            },
+            observe,
+            resume,
+        )
+    }
+
+    fn wait(self) {
+        let _ = self.reached.send(());
+        let _ = self.resume.recv_timeout(Duration::from_secs(10));
+    }
+}
+
+fn status_until(
+    runtime: &Path,
+    condition: impl Fn(&[crosspoint_desktop_status::Snapshot]) -> bool,
+) -> Vec<crosspoint_desktop_status::Snapshot> {
+    let start = std::time::Instant::now();
+    loop {
+        let snapshots = crosspoint_desktop_status::scan(runtime).unwrap().snapshots;
+        if condition(&snapshots) {
+            return snapshots;
+        }
+        assert!(start.elapsed() < Duration::from_secs(6), "{snapshots:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn desktop_observes_sending_and_verification_with_or_without_protocol_progress() {
+    use crosspoint_desktop_status::{Lifecycle, Outcome, Phase};
+
+    for observed in [false, true] {
+        for token in [false, true] {
+            let reader = Reader::new();
+            let root = local();
+            let runtime = root.path().join("runtime");
+            let book = root.path().join("uploads/私人资料.txt");
+            std::fs::write(&book, BOOK).unwrap();
+            let (upload, uploaded, ack) = Barrier::new();
+            let (download, verifying, done) = Barrier::new();
+            {
+                let mut device = reader.state.lock().unwrap();
+                device.upload_barrier = Some(upload);
+                device.download_barrier = Some(download);
+            }
+            let mut mcp = Mcp::with_status(
+                root.path(),
+                &reader.addr,
+                observed.then_some(runtime.as_path()),
+            );
+            let request = thread::spawn(move || {
+                let mut params = json!({
+                    "name":"epaper_upload_ebook",
+                    "arguments":{"local_path":book,"optimize_epub":false}
+                });
+                if token {
+                    params["_meta"] = json!({"progressToken":"upload"});
+                }
+                let result = mcp.request("tools/call", params);
+                (mcp, result)
+            });
+            uploaded.recv_timeout(Duration::from_secs(6)).unwrap();
+            if observed {
+                status_until(&runtime, |snapshots| {
+                    snapshots.iter().any(|s| {
+                        s.lifecycle == Lifecycle::Initialized
+                            && s.last_result.is_none()
+                            && s.jobs.iter().any(|job| {
+                                job.phase == Phase::Sending
+                                    && job.bytes_done == Some(BOOK.len() as u64)
+                                    && job.bytes_total == job.bytes_done
+                            })
+                    })
+                });
+            } else {
+                assert!(!runtime.exists());
+            }
+            ack.send(()).unwrap();
+            verifying.recv_timeout(Duration::from_secs(6)).unwrap();
+            if observed {
+                status_until(&runtime, |snapshots| {
+                    snapshots.iter().any(|s| {
+                        s.last_result.is_none()
+                            && s.jobs.iter().any(|job| job.phase == Phase::Verifying)
+                    })
+                });
+            }
+            done.send(()).unwrap();
+            let (mut mcp, result) = request.join().unwrap();
+            assert_eq!(
+                result["structuredContent"]["data"]["checksum_verified"],
+                true
+            );
+            assert_eq!(!mcp.progress.is_empty(), token);
+            if observed {
+                let snapshots = status_until(&runtime, |snapshots| {
+                    snapshots.iter().any(|s| {
+                        s.jobs.is_empty()
+                            && s.last_result
+                                .as_ref()
+                                .is_some_and(|r| r.outcome == Outcome::VerifiedBook)
+                    })
+                });
+                let snapshot = &snapshots[0];
+                assert_eq!(
+                    snapshot.client_label.as_deref(),
+                    Some("Rust integration test")
+                );
+                let path = runtime
+                    .join("sessions")
+                    .join(format!("{}.json", snapshot.session_id));
+                let contents = fs::read_to_string(&path).unwrap();
+                assert!(!contents.contains("私人资料"));
+                assert!(!contents.contains(DEVICE));
+                assert!(!contents.contains("local_path"));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(
+                        fs::metadata(&runtime).unwrap().permissions().mode() & 0o777,
+                        0o700
+                    );
+                    assert_eq!(
+                        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                        0o600
+                    );
+                }
+                drop(mcp.stdin.take());
+                assert!(mcp.child.wait().unwrap().success());
+                status_until(&runtime, |snapshots| {
+                    snapshots.iter().any(|s| {
+                        s.lifecycle == Lifecycle::Closed
+                            && s.jobs.is_empty()
+                            && s.seq > snapshot.seq
+                    })
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_keeps_uncertain_write_across_read_only_calls_and_isolates_sessions() {
+    use crosspoint_desktop_status::{Lifecycle, Outcome};
+    let reader = Reader::new();
+    let root = local();
+    let runtime = root.path().join("runtime");
+    let book = root.path().join("uploads/uncertain.txt");
+    fs::write(&book, BOOK).unwrap();
+    reader.state.lock().unwrap().corrupt_download = true;
+    let mut first = Mcp::with_status(root.path(), &reader.addr, Some(&runtime));
+    let mut second = Mcp::with_status(root.path(), &reader.addr, Some(&runtime));
+    let snapshots = status_until(&runtime, |snapshots| {
+        snapshots.len() == 2
+            && snapshots
+                .iter()
+                .all(|session| session.lifecycle == Lifecycle::Initialized)
+    });
+    assert_ne!(snapshots[0].session_id, snapshots[1].session_id);
+    assert!(snapshots.iter().all(|session| session.device.is_none()));
+    assert_eq!(
+        first.call("upload_ebook", json!({"local_path":book}))["state"],
+        "unknown"
+    );
+    second.request("ping", json!({}));
+    first.ok("discover_devices", json!({}));
+    first.ok("list_wifi", json!({}));
+    let snapshots = status_until(&runtime, |snapshots| {
+        snapshots.iter().any(|s| {
+            s.last_result
+                .as_ref()
+                .is_some_and(|r| r.outcome == Outcome::Unknown)
+        })
+    });
+    assert_eq!(
+        snapshots.iter().filter(|s| s.last_result.is_some()).count(),
+        1
+    );
+    for entry in fs::read_dir(runtime.join("sessions")).unwrap().flatten() {
+        let Ok(contents) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        assert!(!contents.contains("network-test-secret"));
+        assert!(!contents.contains("uncertain.txt"));
+    }
+
+    let blocked = root.path().join("not-a-directory");
+    fs::write(&blocked, "keep").unwrap();
+    let mut third = Mcp::with_status(root.path(), &reader.addr, Some(&blocked));
+    assert_eq!(third.ok("get_status", json!({}))["model"], "X3");
+    assert_eq!(fs::read_to_string(blocked).unwrap(), "keep");
 }

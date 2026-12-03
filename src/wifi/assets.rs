@@ -87,7 +87,7 @@ impl Wifi {
         let cancel = &ctx.cancel;
         let family = text(args, "font_family_name");
         let fonts = font::prepare(args, cancel).await?;
-        let s = self.connect(cancel).await?;
+        let s = self.connect(ctx).await?;
         if s.device_id.is_none() {
             return Err(missing_id());
         }
@@ -171,6 +171,7 @@ impl Wifi {
                     .into_iter()
                     .find(|(_, e)| !e.is_directory && e.name == file.name && e.size == size)
                     .ok_or_else(unavailable)?;
+                ctx.phase(super::Phase::Verifying);
                 self.verify(&s, &path, size, &digest, cancel).await?;
                 let registry = self.font_list(&s, cancel).await?;
                 if !registry.families.iter().any(|entry| {
@@ -347,6 +348,7 @@ impl Wifi {
             if !ok || !ack.starts_with(b"File uploaded successfully:") {
                 return Err(unavailable());
             }
+            ctx.phase(super::Phase::Verifying);
             self.verify(s, "/sleep.bmp", size, &digest, cancel).await?;
             self.identity(s, cancel).await?;
             data["file_verified"] = json!(true);
@@ -461,6 +463,7 @@ impl Wifi {
                         return Err(target_exists());
                     }
                 }
+                ctx.phase(super::Phase::Verifying);
                 // Even if the write reply is lost, an exact readback can prove the asset is present.
                 if self.identity(s, cancel).await.is_err()
                     || self
@@ -689,6 +692,7 @@ impl Wifi {
                     if self.entry(s, fixed_path, cancel).await?.is_some() {
                         return Err(unavailable());
                     }
+                    ctx.phase(super::Phase::Verifying);
                     self.verify(s, &dest, size, &digest, cancel).await?;
                     self.identity(s, cancel).await
                 }

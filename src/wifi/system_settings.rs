@@ -335,6 +335,7 @@ impl Wifi {
             .post(format!("{}/upload", s.origin))
             .query(&[("path", "/.crosspoint"), ("overwrite", "1")]);
         let response = post_file(request, "settings.json", bytes, None, ctx, 0, size).await;
+        ctx.phase(super::Phase::Verifying);
         let rejected = response.is_ok_and(|reply| !reply.status().is_success());
         if self
             .verify(s, SETTINGS_PATH, size, &digest, cancel)

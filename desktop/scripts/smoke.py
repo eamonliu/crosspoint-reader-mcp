@@ -1,0 +1,143 @@
+"""Run a stdio handshake against the helper from the installed package."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+def run(*command, **kwargs):
+    return subprocess.run(command, check=True, timeout=120, **kwargs)
+
+
+def handshake(helper, version, root):
+    env = dict(os.environ)
+    for key in list(env):
+        if key.startswith(("CROSSPIONT_", "CPLINK_")):
+            del env[key]
+    env.update(CROSSPIONT_TRANSPORT="wifi", CROSSPIONT_STATE_DIR=str(root / "mcp-state"))
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "Package smoke"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ]
+    result = run(str(helper), input="".join(json.dumps(request) + "\n" for request in requests),
+                 text=True, encoding="utf-8", capture_output=True, env=env)
+    initialize, tools = [json.loads(line) for line in result.stdout.splitlines()]
+    assert initialize["id"] == 1 and initialize["result"]["serverInfo"]["version"] == version
+    assert tools["id"] == 2 and any(t["name"] == "epaper_upload_ebook" for t in tools["result"]["tools"])
+
+
+def windows_signatures(*targets):
+    for target in targets:
+        env = dict(os.environ, CROSSPOINT_SIGNATURE_FILE=str(target))
+        run("powershell", "-NoProfile", "-Command",
+            "$s = Get-AuthenticodeSignature -LiteralPath $env:CROSSPOINT_SIGNATURE_FILE; "
+            "if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate) { exit 1 }", env=env)
+
+
+def windows(asset, version, root, signed):
+    import winreg
+
+    uninstall_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CrossPoint Reader"
+
+    def installed_path():
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0, winreg.KEY_READ | view) as key:
+                    return Path(winreg.QueryValueEx(key, "InstallLocation")[0].strip('"'))
+            except FileNotFoundError:
+                continue
+        return None
+
+    def uninstall(directory):
+        run(str(directory / "uninstall.exe"), "/S")
+        for _ in range(100):
+            if installed_path() is None and not (directory / "crosspoint-reader-mcp.exe").exists():
+                return
+            time.sleep(0.1)
+        raise AssertionError("CrossPoint Reader uninstall did not finish.")
+
+    if installed_path() is not None:
+        raise SystemExit("Run installer smoke tests in a Windows account without CrossPoint Reader installed.")
+
+    custom = root / "安装 CrossPoint Reader"
+    user_data = Path(os.environ["LOCALAPPDATA"]) / "CrossPoint Reader"
+    sentinel = user_data / "uploads" / "packaging-smoke.txt"
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    with sentinel.open("x") as file:
+        file.write("keep")
+    try:
+        run(str(asset), "/S")
+        default_install = installed_path()
+        assert default_install is not None
+        handshake(default_install / "crosspoint-reader-mcp.exe", version, root)
+        uninstall(default_install)
+        assert installed_path() is None and sentinel.read_text() == "keep"
+
+        custom_install = f'"{asset}" /S /D={custom}'
+        run(custom_install)
+        helper = custom / "crosspoint-reader-mcp.exe"
+        handshake(helper, version, root)
+        assert (custom / "licenses" / "rust-dependencies.html").is_file()
+        client = subprocess.Popen([str(helper)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            blocked = subprocess.run(custom_install, timeout=120)
+            assert blocked.returncode != 0 and client.poll() is None
+        finally:
+            client.stdin.close()
+            try:
+                client.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.wait()
+        run(custom_install)
+        handshake(helper, version, root)
+        if signed:
+            windows_signatures(asset, helper, custom / "crosspoint-reader-tray.exe", custom / "uninstall.exe")
+        uninstall(custom)
+        assert not helper.exists() and sentinel.read_text() == "keep"
+    finally:
+        sentinel.unlink()
+
+
+def macos(asset, version, root, signed):
+    mount = root / "mounted"
+    mount.mkdir()
+    # Tauri attaches this project's MIT license to the DMG.
+    run("hdiutil", "attach", str(asset), "-mountpoint", str(mount), "-nobrowse", "-readonly",
+        input="Y\n", text=True, capture_output=True)
+    installed = root / "安装 CrossPoint Reader.app"
+    try:
+        run("ditto", str(mount / "CrossPoint Reader.app"), str(installed))
+    finally:
+        run("hdiutil", "detach", str(mount))
+    contents = installed / "Contents"
+    with (contents / "Info.plist").open("rb") as file:
+        assert plistlib.load(file)["LSUIElement"] is True
+    assert (contents / "Resources" / "licenses" / "rust-dependencies.html").is_file()
+    helper = contents / "MacOS" / "crosspoint-reader-mcp"
+    run("codesign", "--verify", "--deep", "--strict", str(installed))
+    if signed:
+        run("xcrun", "stapler", "validate", str(installed))
+        run("spctl", "--assess", "--type", "execute", str(installed))
+    handshake(helper, version, root)
+    shutil.rmtree(installed)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("installer", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--signed", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="crosspoint-package-") as directory:
+        smoke = windows if os.name == "nt" else macos
+        smoke(args.installer.resolve(), args.version, Path(directory), args.signed)
+    print("Installed helper completed the stdio handshake and returned its tool list.")
