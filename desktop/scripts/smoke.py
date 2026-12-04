@@ -81,6 +81,12 @@ def windows(asset, version, root, signed, target):
         raise SystemExit("Run installer smoke tests in a Windows account without CrossPoint Reader installed.")
 
     custom = root / "安装 CrossPoint Reader"
+
+    def install_custom(check=True):
+        # NSIS expects /D= last, with the path left unquoted even when it contains spaces.
+        command = f'"{asset}" /S /D={custom}'
+        return subprocess.run(command, executable=str(asset), check=check, timeout=120)
+
     user_data = Path(os.environ["LOCALAPPDATA"]) / "CrossPoint Reader"
     sentinel = user_data / "uploads" / "packaging-smoke.txt"
     sentinel.parent.mkdir(parents=True, exist_ok=True)
@@ -94,8 +100,7 @@ def windows(asset, version, root, signed, target):
         uninstall(default_install)
         assert installed_path() is None and sentinel.read_text() == "keep"
 
-        custom_install = f'"{asset}" /S /D={custom}'
-        run(custom_install)
+        install_custom()
         helper = custom / "crosspoint-reader-mcp.exe"
         tray = custom / "crosspoint-reader-tray.exe"
         windows_architecture(0xAA64 if target.startswith("aarch64-") else 0x8664, helper, tray)
@@ -103,7 +108,7 @@ def windows(asset, version, root, signed, target):
         assert (custom / "licenses" / "rust-dependencies.html").is_file()
         client = subprocess.Popen([str(helper)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            blocked = subprocess.run(custom_install, timeout=120)
+            blocked = install_custom(check=False)
             assert blocked.returncode != 0 and client.poll() is None
         finally:
             client.stdin.close()
@@ -112,7 +117,7 @@ def windows(asset, version, root, signed, target):
             except subprocess.TimeoutExpired:
                 client.kill()
                 client.wait()
-        run(custom_install)
+        install_custom()
         handshake(helper, version, root)
         if signed:
             windows_signatures(asset, helper, tray, custom / "uninstall.exe")
