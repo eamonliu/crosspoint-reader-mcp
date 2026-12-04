@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
 
 jobs:
   headless:
