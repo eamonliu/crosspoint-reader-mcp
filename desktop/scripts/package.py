@@ -26,7 +26,7 @@ def run(*command, cwd=ROOT, **kwargs):
 
 def windows_helper_env(target):
     metadata = run("cargo", "metadata", "--locked", "--format-version", "1",
-                   "--filter-platform", target, capture_output=True, text=True)
+                   "--filter-platform", target, stdout=subprocess.PIPE)
     packages = json.loads(metadata.stdout)["packages"]
     zlib = next(package for package in packages if package["name"] == "libz-sys")
     headers = Path(zlib["manifest_path"]).parent / "src" / "zlib"
