@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -42,7 +43,19 @@ def windows_signatures(*targets):
             "if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate) { exit 1 }", env=env)
 
 
-def windows(asset, version, root, signed):
+def windows_architecture(expected, *executables):
+    for executable in executables:
+        with executable.open("rb") as binary:
+            assert binary.read(2) == b"MZ", executable
+            binary.seek(0x3C)
+            pe_offset, = struct.unpack("<I", binary.read(4))
+            binary.seek(pe_offset)
+            assert binary.read(4) == b"PE\0\0", executable
+            actual, = struct.unpack("<H", binary.read(2))
+            assert actual == expected, f"{executable}: machine {actual:#06x}, expected {expected:#06x}"
+
+
+def windows(asset, version, root, signed, target):
     import winreg
 
     uninstall_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CrossPoint Reader"
@@ -84,6 +97,8 @@ def windows(asset, version, root, signed):
         custom_install = f'"{asset}" /S /D={custom}'
         run(custom_install)
         helper = custom / "crosspoint-reader-mcp.exe"
+        tray = custom / "crosspoint-reader-tray.exe"
+        windows_architecture(0xAA64 if target.startswith("aarch64-") else 0x8664, helper, tray)
         handshake(helper, version, root)
         assert (custom / "licenses" / "rust-dependencies.html").is_file()
         client = subprocess.Popen([str(helper)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -100,14 +115,14 @@ def windows(asset, version, root, signed):
         run(custom_install)
         handshake(helper, version, root)
         if signed:
-            windows_signatures(asset, helper, custom / "crosspoint-reader-tray.exe", custom / "uninstall.exe")
+            windows_signatures(asset, helper, tray, custom / "uninstall.exe")
         uninstall(custom)
         assert not helper.exists() and sentinel.read_text() == "keep"
     finally:
         sentinel.unlink()
 
 
-def macos(asset, version, root, signed):
+def macos(asset, version, root, signed, target):
     mount = root / "mounted"
     mount.mkdir()
     # Tauri attaches this project's MIT license to the DMG.
@@ -123,6 +138,10 @@ def macos(asset, version, root, signed):
         assert plistlib.load(file)["LSUIElement"] is True
     assert (contents / "Resources" / "licenses" / "rust-dependencies.html").is_file()
     helper = contents / "MacOS" / "crosspoint-reader-mcp"
+    architecture = "arm64" if target.startswith("aarch64-") else "x86_64"
+    for executable in (helper, contents / "MacOS" / "crosspoint-reader-tray"):
+        result = run("lipo", "-archs", str(executable), text=True, capture_output=True)
+        assert result.stdout.split() == [architecture], executable
     run("codesign", "--verify", "--deep", "--strict", str(installed))
     if signed:
         run("xcrun", "stapler", "validate", str(installed))
@@ -135,9 +154,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("installer", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--target", required=True)
     parser.add_argument("--signed", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="crosspoint-package-") as directory:
         smoke = windows if os.name == "nt" else macos
-        smoke(args.installer.resolve(), args.version, Path(directory), args.signed)
+        smoke(args.installer.resolve(), args.version, Path(directory), args.signed, args.target)
     print("Installed helper completed the stdio handshake and returned its tool list.")

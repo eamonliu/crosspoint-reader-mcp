@@ -4,7 +4,7 @@ Manage readers running CrossPoint firmware over Wi-Fi with MCP. The server commu
 
 ## Desktop tray
 
-Download the installer for your platform from GitHub Releases. On macOS, choose the Apple Silicon or Intel DMG and drag **CrossPoint Reader** into Applications before opening it. On Windows x64, run the current-user setup and open **CrossPoint Reader** from Start. The tray application ships with a separate MCP executable. Installed users need neither Rust nor Node.js. [GitHub Releases](https://github.com/eamonliu/crosspoint-reader-mcp/releases)
+Download the installer for your platform from GitHub Releases. On macOS, choose the Apple Silicon or Intel DMG and drag **CrossPoint Reader** into Applications before opening it. On Windows, choose the x64 or ARM64 current-user setup and run it and open **CrossPoint Reader** from Start. The tray application ships with a separate MCP executable. Installed users need neither Rust nor Node.js. [GitHub Releases](https://github.com/eamonliu/crosspoint-reader-mcp/releases)
 
 The tray defaults to English. Choose a language under **Settings → Language**. Options include English, 简体中文, Français, Deutsch, Italiano, Español, 日本語, and 한국어. The change applies immediately and is saved for the next launch.
 
@@ -100,7 +100,7 @@ The integration tests launch the stdio server and connect it to a local mock rea
 
 ## Desktop builds and release validation
 
-Build on a native macOS Intel, macOS Apple Silicon or Windows x64 host with the native C toolchain, Rust 1.93, Python 3.12 and the pinned packaging tools.
+Build on a native macOS Intel, macOS Apple Silicon, Windows x64, or Windows ARM64 host with the native C toolchain, Rust 1.93, Python 3.12 and the pinned packaging tools.
 
 ```sh
 cargo install tauri-cli --version 2.13.0 --locked
@@ -108,8 +108,8 @@ cargo install cargo-about --version 0.9.3 --locked --features cli
 python3 desktop/scripts/package.py x86_64-apple-darwin
 ```
 
-Use `aarch64-apple-darwin` or `x86_64-pc-windows-msvc` on the corresponding host, and use `python` on Windows. The script stages the helper, generates dependency notices, bundles the installers and runs a stdio handshake from the installed path. Installers and checksums are written under `target/desktop-release`. macOS validation bundles use a local ad-hoc signature. Public releases use Developer ID signing and notarization. The Windows installer skips WebView2 setup because the app uses native menus and dialogs and creates no webview.
+Use `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, or `aarch64-pc-windows-msvc` on the corresponding host. Use `python` on Windows. The script stages the helper, generates dependency notices, bundles the installers and checks the installed binaries' architecture, and runs a stdio handshake from the installed path. Installers and checksums are written under `target/desktop-release`. macOS validation bundles use a local ad-hoc signature. Public releases use Developer ID signing and notarization. The Windows installer skips WebView2 setup because the app uses native menus and dialogs and creates no webview.
 
-For tagged releases, configure the GitHub Actions `desktop-release` environment with required reviewers and restrict its eligible refs to release tags. Supply the Developer ID certificate, password, signing identity and App Store Connect notary API key, key ID and issuer for macOS. Supply a trusted Windows signing certificate and password for Authenticode. `desktop-release.yml` builds and validates the three packages and creates a release draft. Verify the final signed packages before publishing the draft.
+For tagged releases, configure the GitHub Actions `desktop-release` environment with required reviewers and restrict its eligible refs to release tags. Supply the Developer ID certificate, password, signing identity and App Store Connect notary API key, key ID and issuer for macOS. Supply a trusted Windows signing certificate and password for Authenticode. `desktop-release.yml` builds and validates the four packages and creates a release draft. Verify the final signed packages before publishing the draft.
 
 Record the installer SHA-256, OS and architecture, tray version, Claude Desktop and VS Code versions, reader firmware, and pass/fail for each platform. On clean systems verify first launch, single instance, login launch, local-network permission denial and recovery, distinct concurrent clients, upload verification and interruption, tray exit during transfer, keyboard and screen-reader navigation, light/dark themes and high DPI. Check upgrade from the previous version and that uninstall preserves user data. Verify at least one complete upload on a physical reader before publishing.

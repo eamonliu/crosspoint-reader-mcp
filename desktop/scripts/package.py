@@ -12,7 +12,12 @@ import tomllib
 
 DESKTOP = Path(__file__).resolve().parents[1]
 ROOT = DESKTOP.parent
-TARGETS = {"aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"}
+TARGETS = {
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+}
 
 
 def run(*command, cwd=ROOT, **kwargs):
@@ -97,7 +102,7 @@ accepted = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD
         run("xcrun", "stapler", "validate", str(asset))
 
     run(sys.executable, str(DESKTOP / "scripts" / "smoke.py"),
-        str(asset), mcp, *(["--signed"] if signed else []))
+        str(asset), mcp, "--target", target, *(["--signed"] if signed else []))
     with asset.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     (output / f"{asset.name}.sha256").write_text(f"{digest}  {asset.name}\n", encoding="ascii")
