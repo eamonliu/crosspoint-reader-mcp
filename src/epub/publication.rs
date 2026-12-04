@@ -31,6 +31,7 @@ pub(super) struct Publication {
     pub(super) images: HashMap<String, String>,
     pub(super) flattened: HashSet<String>,
     pub(super) drop_encryption: bool,
+    preserve_fonts: bool,
     packages: HashSet<String>,
     html: HashSet<String>,
     ncx_ids: HashMap<String, String>,
@@ -311,12 +312,18 @@ impl Publication {
     pub(super) fn load(
         archive: &mut Archive<'_>,
         index: &HashMap<&str, &Member>,
+        preserve_fonts: bool,
         budget: &Budget<'_>,
     ) -> Result<Self> {
-        let mut publication = Self::default();
-        publication
-            .fonts
-            .extend(index.keys().filter(|p| is_font(p)).map(|p| (*p).to_owned()));
+        let mut publication = Self {
+            preserve_fonts,
+            ..Self::default()
+        };
+        if !preserve_fonts {
+            publication
+                .fonts
+                .extend(index.keys().filter(|p| is_font(p)).map(|p| (*p).to_owned()));
+        }
         let container = read_member(
             archive,
             index.get(CONTAINER).ok_or_else(invalid)?,
@@ -381,7 +388,9 @@ impl Publication {
             }
             let media = item.attribute("media-type").unwrap_or_default();
             if font_media_type(media) {
-                self.fonts.insert(path);
+                if !self.preserve_fonts {
+                    self.fonts.insert(path);
+                }
             } else if matches!(media, "application/xhtml+xml" | "text/html") {
                 self.html.insert(path);
             } else if media == "application/x-dtbncx+xml"
@@ -456,7 +465,7 @@ impl Publication {
             )).unwrap()
         });
         TOKEN.replace_all(source, |m: &regex::Captures<'_>| {
-            if strip_fonts && m.name("font").is_some() {
+            if strip_fonts && !self.preserve_fonts && m.name("font").is_some() {
                 return String::new();
             }
             let reference = ["double", "single", "bare"]

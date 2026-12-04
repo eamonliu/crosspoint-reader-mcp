@@ -6,27 +6,17 @@ const OVERLAY_PATH: &str = "/sleep-overlay.bmp";
 impl Wifi {
     pub(super) async fn sleep_overlay(&self, s: &Status, args: &Value, ctx: &Context) -> Result {
         let cancel = &ctx.cancel;
-        if !self.baseline(s, cancel).await?
-            || !self
-                .settings(s, true, cancel)
-                .await?
-                .iter()
-                .any(settings::sleep_mode)
-        {
+        if !self.stock_sleep_modes(s, cancel).await? {
             return Err(Error::new(
                 "OVERLAY_UNSUPPORTED",
-                "Transparent sleep overlays are available on X3 with supported stock CrossPoint firmware",
+                "The reader does not expose the supported transparent sleep modes",
             ));
         }
         let preview = flag(args, "preview", true);
+        let panel = assets::sleep_panel(s, args)?;
         let original = self.entry(s, OVERLAY_PATH, cancel).await?;
         if !preview {
-            if self.settings_pending(s)? {
-                return Err(Error::new(
-                    "SETTINGS_REBOOT_PENDING",
-                    "Reconnect after rebooting before changing the sleep mode",
-                ));
-            }
+            self.require_settings_ready(s)?;
             self.identity(s, cancel).await?;
             if original.as_ref().is_some_and(|e| e.is_directory)
                 || original.is_some() && !flag(args, "replace", false)
@@ -40,9 +30,11 @@ impl Wifi {
         let source = load_source(text(args, "local_path"), "images", cancel).await?;
         let (cover, landscape) = (args["fit"] == "cover", args["orientation"] == "landscape");
         let image = cancellable(cancel, async {
-            tokio::task::spawn_blocking(move || sleep::overlay(&source.bytes, cover, landscape))
-                .await
-                .map_err(|_| Error::new("IMAGE_CONTENT", "Could not process the overlay"))?
+            tokio::task::spawn_blocking(move || {
+                sleep::overlay(&source.bytes, panel, cover, landscape)
+            })
+            .await
+            .map_err(|_| Error::new("IMAGE_CONTENT", "Could not process the overlay"))?
         })
         .await?;
         let id = Uuid::new_v4();
@@ -54,7 +46,7 @@ impl Wifi {
         let digest = files::digest(&image.bmp);
         let mut data = json!({"preview":preview_receipt,"preview_only":preview,"width":image.width,"height":image.height,
             "device_path":OVERLAY_PATH,"mode":mode,"original_present":original.is_some(),
-            "device_image":{"width":sleep::WIDTH,"height":sleep::HEIGHT,"bits_per_pixel":32,"bytes":size,"sha256":digest},
+            "device_image":{"width":panel.0,"height":panel.1,"bits_per_pixel":32,"bytes":size,"sha256":digest},
             "file_verified":false,"mode_verified":false,"pending_device_confirmation":false});
         if preview {
             return Ok(completed(Some(s), data));

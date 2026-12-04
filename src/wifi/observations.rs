@@ -279,14 +279,14 @@ impl Wifi {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result {
-        let firmware = self.reading_firmware(s, cancel).await?;
+        let firmware = self.file_transfer_firmware(s, cancel).await?;
         if firmware == Some(reading::Firmware::CrossInk) && name == "epaper_get_reading_stats" {
             return self.ink_statistics(s, args, cancel).await;
         }
-        if firmware != Some(reading::Firmware::StockRc) {
+        if firmware != Some(reading::Firmware::StockModern) {
             return Err(Error::new(
                 "READING_DATA_UNSUPPORTED",
-                "This log is available on the supported CrossPoint 2.1.0 release candidate",
+                "This log requires a supported CrossPoint 2.1 or later 2.x release",
             ));
         }
         let vocabulary = name == "epaper_export_vocabulary";

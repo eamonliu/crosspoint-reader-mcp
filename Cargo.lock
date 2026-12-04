@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "crosspoint-reader-mcp"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -676,6 +676,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "roxmltree",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -690,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "crosspoint-reader-tray"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "crosspoint-desktop-status",
  "image",

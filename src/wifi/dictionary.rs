@@ -239,16 +239,30 @@ impl Wifi {
         let cancel = &ctx.cancel;
         let name = text(args, "dictionary_name");
         files::relative(name, None)?;
-        let firmware = self.reading_firmware(s, cancel).await?.ok_or_else(|| {
+        let unsupported = || {
             Error::new(
                 "DICTIONARY_UNSUPPORTED",
-                "Dictionary installation is enabled for supported CrossPoint and CrossInk releases",
+                "Dictionary installation requires a supported reader dictionary registry",
             )
-        })?;
+        };
+        let firmware = self
+            .file_transfer_firmware(s, cancel)
+            .await?
+            .ok_or_else(unsupported)?;
         if s.device_id.is_none() {
             return Err(missing_id());
         }
         let is_ink = firmware == reading::Firmware::CrossInk;
+        if !is_ink {
+            let settings = self.settings(s, true, cancel).await?;
+            // Stock CrossPoint omits dictionaryName until the first dictionary is installed.
+            if settings
+                .iter()
+                .any(|setting| setting.key == SETTING && setting.enum_matches(name) > 0)
+            {
+                return Err(target_exists());
+            }
+        }
         let mut root = ROOT.to_owned();
         if is_ink {
             // The hidden root takes priority even when it contains no usable dictionaries.
@@ -275,15 +289,6 @@ impl Wifi {
         }
         let folder = files::join(&root, name);
         let assets = prepare(args, &folder, cancel).await?;
-        if !is_ink
-            && self
-                .settings(s, true, cancel)
-                .await?
-                .iter()
-                .any(|setting| setting.key == SETTING && setting.enum_matches(name) > 0)
-        {
-            return Err(target_exists());
-        }
         let existing = if self
             .entry(s, &root, cancel)
             .await?

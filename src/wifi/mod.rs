@@ -1,4 +1,5 @@
 mod assets;
+mod board;
 mod credentials;
 mod dictionary;
 mod discovery;
@@ -24,6 +25,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -50,6 +52,8 @@ struct Status {
     rssi: Option<serde_json::Number>,
     uptime: Option<serde_json::Number>,
     free_heap: Option<serde_json::Number>,
+    #[serde(default)]
+    embedded_fonts: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -572,100 +576,118 @@ impl Wifi {
     }
 
     async fn capabilities(&self, s: &Status, cancel: &CancellationToken) -> Result {
-        let exports = model::config("EXPORT_ROOT").is_some_and(|x| !x.is_empty());
+        let exports = model::config("EXPORT_ROOT")
+            .is_some_and(|root| Path::new(&root).is_absolute() && Path::new(&root).is_dir());
         let (settings, firmware, fonts, (wifi_records, opds_records)) = tokio::join!(
             self.settings(s, true, cancel),
-            self.reading_firmware(s, cancel),
+            self.file_transfer_firmware(s, cancel),
             self.font_list(s, cancel),
             self.credential_capabilities(s, cancel)
         );
         let firmware = firmware.ok().flatten();
-        let x3_v2 = s.device == "X3" && s.version == "2.0.0";
-        use reading::Firmware::{CrossInk, Stock, StockRc};
-        let stock = matches!(firmware, Some(Stock | StockRc));
-        let baseline = s.device == "X3" && stock;
+        use reading::Firmware::{self, CrossInk, StockModern};
+        let stock = firmware.is_some_and(Firmware::stock);
+        let identified = s.device_id.is_some();
         check(cancel)?;
+        let settings_available = settings.is_ok();
         let settings = settings.unwrap_or_default();
         let mut tools = vec![
             "epaper_get_capabilities",
             "epaper_get_status",
             "epaper_list_files",
             "epaper_get_file_info",
-            "epaper_upload_ebook",
             "epaper_discover_devices",
-            "epaper_select_device",
-            "epaper_set_device_alias",
+            "epaper_reading_profile_list",
         ];
-        if settings.iter().any(|x| x.valid(false)) {
+        if identified {
             tools.extend([
-                "epaper_get_settings",
-                "epaper_update_settings",
-                "epaper_reading_profile_list",
-                "epaper_reading_profile_save",
-                "epaper_reading_profile_apply",
+                "epaper_upload_ebook",
+                "epaper_select_device",
+                "epaper_set_device_alias",
+                "epaper_organize_library",
+                "epaper_apply_library_plan",
             ]);
+        }
+        if settings.iter().any(|x| x.valid(false)) {
+            tools.extend(["epaper_get_settings", "epaper_reading_profile_save"]);
+            if identified {
+                tools.extend(["epaper_update_settings", "epaper_reading_profile_apply"]);
+            }
         }
         if exports {
             tools.push("epaper_download_ebook");
-            if baseline && settings.iter().any(settings::sleep_mode)
-                || x3_v2
-                    && firmware == Some(CrossInk)
+            let sleep_modes = stock && settings.iter().any(settings::sleep_mode);
+            if sleep_modes
+                || firmware == Some(CrossInk)
+                    && board::panel_size(&s.device) == Some((528, 792))
                     && settings.iter().any(settings::ink_sleep_mode)
             {
                 tools.push("epaper_set_sleep_image");
             }
             tools.push("epaper_build_font");
-            if baseline && settings.iter().any(settings::sleep_mode) {
+            if sleep_modes {
                 tools.push("epaper_set_sleep_overlay");
             }
-            if stock && s.device_id.is_some() && system_settings::boot_epoch(s).is_ok() {
+            if identified
+                && system_settings::boot_epoch(s).is_ok()
+                && let Some(firmware) = firmware.filter(|firmware| firmware.stock())
+                && self
+                    .supports_system_settings_file(s, firmware, &settings, cancel)
+                    .await
+            {
                 tools.push("epaper_update_system_settings_file");
             }
         }
         if fonts.is_ok() {
             tools.push("epaper_list_fonts");
         }
-        if fonts.is_ok() && baseline && s.device_id.is_some() {
+        if fonts.is_ok() && stock && identified {
             tools.push("epaper_install_font");
         }
-        if s.device_id.is_some() {
-            tools.extend(["epaper_organize_library", "epaper_apply_library_plan"]);
-        }
-        if firmware.is_some() {
+        let mut firmware_versions = Vec::new();
+        if let Some(firmware) = firmware {
             tools.extend([
                 "epaper_list_recent_books",
                 "epaper_get_reading_progress",
                 "epaper_list_bookmarks",
                 "epaper_export_clippings",
             ]);
-            if s.device_id.is_some() {
-                tools.push("epaper_install_dictionary");
-                tools.push("epaper_stage_firmware_update");
+            if identified {
+                if !stock || settings_available {
+                    tools.push("epaper_install_dictionary");
+                }
+                firmware_versions = firmware::supported_versions(s, firmware);
+                if !firmware_versions.is_empty() {
+                    tools.push("epaper_stage_firmware_update");
+                }
             }
         }
-        if matches!(firmware, Some(StockRc | CrossInk)) {
+        if matches!(firmware, Some(StockModern | CrossInk)) {
             tools.push("epaper_get_reading_stats");
         }
-        if firmware == Some(StockRc) {
+        if firmware == Some(StockModern) {
             tools.extend(["epaper_get_reading_history", "epaper_export_vocabulary"]);
         }
         if wifi_records {
             tools.push("epaper_list_wifi");
-            if s.device_id.is_some() {
+            if identified {
                 tools.push("epaper_manage_wifi");
             }
         }
         if opds_records {
             tools.push("epaper_list_opds");
-            if s.device_id.is_some() {
+            if identified {
                 tools.push("epaper_manage_opds");
             }
         }
-        Ok(completed(
-            Some(s),
-            json!({"service":"crosspoint-file-transfer","transport":"wifi","tools":tools,
-            "upload_overwrite":false,"upload_resume":false,"write_identity_available":s.device_id.is_some()}),
-        ))
+        check(cancel)?;
+        let mut data = json!({"service":"crosspoint-file-transfer","transport":"wifi","tools":tools,
+            "upload_overwrite":false,"upload_resume":false,"write_identity_available":identified,
+            "embedded_fonts":s.embedded_fonts,"firmware_versions":firmware_versions});
+        if let Some((width, height)) = board::panel_size(&s.device) {
+            data["panel_size"] = json!({"width":width,"height":height});
+        }
+        Ok(completed(Some(s), data))
     }
 
     async fn ensure_folders(
@@ -728,7 +750,8 @@ impl Wifi {
         let (source, optimization) = if files::extension(&source.name) == "epub" {
             if flag(args, "optimize_epub", true) {
                 ctx.phase(Phase::Preparing);
-                let (source, report) = crate::epub::optimize(source, &s.device, cancel).await?;
+                let (source, report) =
+                    crate::epub::optimize(source, &s.device, s.embedded_fonts, cancel).await?;
                 let mut data = json!(report);
                 data["state"] = json!("optimized");
                 (source, Some(data))

@@ -5,8 +5,6 @@ use image::{
 };
 use std::{io::Cursor, sync::LazyLock};
 
-pub const WIDTH: u32 = 528;
-pub const HEIGHT: u32 = 792;
 const PIXEL_LIMIT: u64 = 16_000_000;
 
 pub struct SleepImage {
@@ -107,12 +105,13 @@ impl Bmp {
     }
 }
 
-pub fn build(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
+pub fn build(input: &[u8], panel: (u32, u32), cover: bool, landscape: bool) -> Result<SleepImage> {
+    let (panel_width, panel_height) = panel;
     let image = flatten(decode_still(input)?);
     let (width, height) = if landscape {
-        (HEIGHT, WIDTH)
+        (panel_height, panel_width)
     } else {
-        (WIDTH, HEIGHT)
+        (panel_width, panel_height)
     };
     let fitted = fit_image(&image, width, height, cover, Rgb([255; 3]));
     let mut preview = Bmp::new(width, height, 24);
@@ -126,12 +125,12 @@ pub fn build(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
             row[x * 3..x * 3 + 3].fill(pixel.0[0] * 85);
         }
     }
-    let mut bmp = Bmp::new(WIDTH, HEIGHT, 2);
-    for y in 0..HEIGHT {
+    let mut bmp = Bmp::new(panel_width, panel_height, 2);
+    for y in 0..panel_height {
         let row = bmp.row(y);
-        for x in 0..WIDTH {
+        for x in 0..panel_width {
             let (sx, sy) = if landscape {
-                (y, WIDTH - 1 - x)
+                (y, panel_width - 1 - x)
             } else {
                 (x, y)
             };
@@ -232,12 +231,18 @@ fn luminance([r, g, b]: [u8; 3]) -> u8 {
     (srgb * 255.0).round() as u8
 }
 
-pub fn overlay(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage> {
+pub fn overlay(
+    input: &[u8],
+    panel: (u32, u32),
+    cover: bool,
+    landscape: bool,
+) -> Result<SleepImage> {
+    let (panel_width, panel_height) = panel;
     let image = decode_still(input)?.into_rgba8();
     let (width, height) = if landscape {
-        (HEIGHT, WIDTH)
+        (panel_height, panel_width)
     } else {
-        (WIDTH, HEIGHT)
+        (panel_width, panel_height)
     };
     let image = RgbaImage::from_fn(image.width(), image.height(), |x, y| {
         let [r, g, b, a] = image.get_pixel(x, y).0;
@@ -270,12 +275,12 @@ pub fn overlay(input: &[u8], cover: bool, landscape: bool) -> Result<SleepImage>
             "Use an image with visible art and at least some transparency on the panel",
         ));
     }
-    let mut bmp = Bmp::new(WIDTH, HEIGHT, 32);
-    for y in 0..HEIGHT {
+    let mut bmp = Bmp::new(panel_width, panel_height, 32);
+    for y in 0..panel_height {
         let row = bmp.row(y);
-        for x in 0..WIDTH {
+        for x in 0..panel_width {
             let (sx, sy) = if landscape {
-                (y, WIDTH - 1 - x)
+                (y, panel_width - 1 - x)
             } else {
                 (x, y)
             };

@@ -5,20 +5,49 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Firmware {
     Stock,
-    StockRc,
+    StockModern,
     CrossInk,
 }
 
-pub(super) fn rc_version(version: &str) -> bool {
+impl Firmware {
+    pub(super) fn stock(self) -> bool {
+        matches!(self, Self::Stock | Self::StockModern)
+    }
+}
+
+fn stock_version(version: &str) -> Option<Firmware> {
     const TAG_COMMIT: &str = "d22703897a3af489b542b6a875cc132db15f7386";
     // The published release asset reports the build commit rather than the tag commit.
     const BUILD_COMMIT: &str = "a2b0d48b001b4ce3e9102f0800a816661014b3e3";
-    matches!(version, "2.1.0rc" | "2.1.0-rc")
-        || version.split_once('+').is_some_and(|(name, hash)| {
-            matches!(name, "2.0.0-rc" | "2.1.0-rc" | "2.1.0rc")
-                && hash.len() >= 7
-                && (TAG_COMMIT.starts_with(hash) || BUILD_COMMIT.starts_with(hash))
-        })
+    let (number, hash) = version.split_once('+').unwrap_or((version, ""));
+    let rc_label = number
+        .strip_prefix("2.1.0rc")
+        .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit()));
+    let mislabeled_rc_asset = number == "2.0.0-rc"
+        && hash.len() >= 7
+        && (TAG_COMMIT.starts_with(hash) || BUILD_COMMIT.starts_with(hash));
+    if rc_label || mislabeled_rc_asset {
+        return Some(Firmware::StockModern);
+    }
+    let version = semver::Version::parse(version).ok()?;
+    let prerelease = version.pre.as_str();
+    if version.major != 2
+        || !(prerelease.is_empty()
+            || prerelease.strip_prefix("rc").is_some_and(|suffix| {
+                suffix
+                    .strip_prefix('.')
+                    .unwrap_or(suffix)
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            }))
+    {
+        return None;
+    }
+    Some(if version.minor >= 1 {
+        Firmware::StockModern
+    } else {
+        Firmware::Stock
+    })
 }
 
 const RECENT_PATH: &str = "/.crosspoint/recent.json";
@@ -291,30 +320,26 @@ fn bookmark_values(bytes: &[u8]) -> Result<Vec<Value>> {
 }
 
 impl Wifi {
-    pub(super) async fn reading_firmware(
+    pub(super) async fn file_transfer_firmware(
         &self,
         s: &Status,
         cancel: &CancellationToken,
     ) -> Result<Option<Firmware>> {
-        if !matches!(s.device.as_str(), "X3" | "X4") {
+        let Some(stock) = stock_version(&s.version) else {
             return Ok(None);
-        }
-        let rc = rc_version(&s.version);
-        if s.version != "2.0.0" && !rc {
-            return Ok(None);
-        }
+        };
         let response = send(
             self.client.get(format!("{}/api/status-bars", s.origin)),
             cancel,
         )
         .await?;
         Ok(match response.status() {
-            StatusCode::NOT_FOUND => Some(if rc {
-                Firmware::StockRc
-            } else {
-                Firmware::Stock
-            }),
-            StatusCode::OK if s.version == "2.0.0" => Some(Firmware::CrossInk),
+            StatusCode::NOT_FOUND => Some(stock),
+            StatusCode::OK
+                if s.version == "2.0.0" && board::firmware_target(&s.device) == Some("x3-x4") =>
+            {
+                Some(Firmware::CrossInk)
+            }
             _ => None,
         })
     }
@@ -451,8 +476,15 @@ impl Wifi {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result {
-        let firmware = self.reading_firmware(s,cancel).await?.ok_or_else(|| Error::new("READING_DATA_UNSUPPORTED",
-            "Saved reading formats are enabled for supported CrossPoint and CrossInk releases on X3 and X4"))?;
+        let firmware = self
+            .file_transfer_firmware(s, cancel)
+            .await?
+            .ok_or_else(|| {
+                Error::new(
+                    "READING_DATA_UNSUPPORTED",
+                    "This firmware does not report a supported saved reading format",
+                )
+            })?;
         if name == "epaper_list_recent_books" {
             let bytes = self
                 .read_record(s, RECENT_PATH, 512 * 1024, cancel)

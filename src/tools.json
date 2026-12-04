@@ -718,7 +718,7 @@
   },
   {
     "name": "epaper_install_font",
-    "description": "Install a local TTF, OTF or .cpfont font on a CrossPoint 2.0.0 X3. Standard fonts are converted locally before uploading. Existing files are preserved.",
+    "description": "Install a local TTF, OTF or .cpfont font on stock CrossPoint 2.x with the font API. TTF and OTF are converted to CPFONT locally. Use sizes 8, 10 and 12 for a UI font. Existing files are preserved.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -788,7 +788,7 @@
   },
   {
     "name": "epaper_set_sleep_image",
-    "description": "Preview or install a fixed sleep image or random gallery on X3 with supported firmware. Supports cover with custom fallback.",
+    "description": "Preview or install a fixed sleep image or random gallery on readers with compatible CrossPoint sleep modes. Supports cover with custom fallback.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -842,6 +842,27 @@
         "deactivate_fixed": {
           "type": "boolean",
           "default": false
+        },
+        "panel_size": {
+          "type": "object",
+          "description": "Logical portrait dimensions in pixels for a board whose dimensions are unknown to the server.",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2048
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3072
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false,
@@ -1272,7 +1293,7 @@
   },
   {
     "name": "epaper_get_reading_history",
-    "description": "Read a page of saved reading sessions from CrossPoint 2.1.0 RC. Filter by book or reader-local date and optionally export JSON.",
+    "description": "Read a page of saved reading sessions from compatible CrossPoint 2.1 and newer 2.x firmware. Filter by book or reader-local date and optionally export JSON.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1321,7 +1342,7 @@
   },
   {
     "name": "epaper_get_reading_stats",
-    "description": "Summarize saved reading sessions on CrossPoint 2.1.0 RC or read saved CrossInk statistics. CrossInk date ranges apply to device-wide daily counters.",
+    "description": "Summarize saved reading sessions on compatible CrossPoint 2.1 and newer 2.x firmware or read saved CrossInk statistics. CrossInk date ranges apply to device-wide daily counters.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1360,7 +1381,7 @@
   },
   {
     "name": "epaper_export_vocabulary",
-    "description": "Read saved dictionary lookups from CrossPoint 2.1.0 RC and optionally export a page of records as JSON or two-column TSV.",
+    "description": "Read saved dictionary lookups from compatible CrossPoint 2.1 and newer 2.x firmware and optionally export a page of records as JSON or two-column TSV.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1406,7 +1427,7 @@
   },
   {
     "name": "epaper_set_sleep_overlay",
-    "description": "Create a preview of an alpha-preserving sleep overlay for X3. Apply to install the overlay and verify the selected mode.",
+    "description": "Preview or install an alpha-preserving sleep overlay on stock CrossPoint that exposes transparent sleep modes.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1445,6 +1466,27 @@
         "replace": {
           "type": "boolean",
           "default": false
+        },
+        "panel_size": {
+          "type": "object",
+          "description": "Logical portrait dimensions in pixels for a board whose dimensions are unknown to the server.",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2048
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3072
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false,
@@ -1463,7 +1505,7 @@
   },
   {
     "name": "epaper_stage_firmware_update",
-    "description": "Verify a published X3/X4 firmware image and optionally stage it on SD for manual installation on the reader.",
+    "description": "Verify the exact published firmware asset for the connected reader model and optionally stage it on SD for manual installation.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1483,6 +1525,7 @@
           "enum": [
             "2.0.0",
             "2.1.0rc",
+            "2.1.0rc03",
             "crossink-v2.0.0"
           ]
         },
@@ -1508,7 +1551,7 @@
   },
   {
     "name": "epaper_update_system_settings_file",
-    "description": "Preview, back up, and update allowlisted fields of the stock reader settings file. Apply a verified backup by ID to restore those fields.",
+    "description": "Preview, back up, and update supported fields in the stock reader settings file. CrossPoint 2.1.x and later 2.x devices with a compatible settings file can set uiFontFamilyName to an installed UI-capable font. Apply a verified backup by ID to restore supported fields. The reader reloads file changes on restart.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

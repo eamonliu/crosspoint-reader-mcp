@@ -179,12 +179,7 @@ impl Wifi {
         let _lock = self
             .host
             .lock_settings(status.device_id.as_deref().ok_or_else(missing_id)?)?;
-        if self.settings_pending(status)? {
-            return Err(Error::new(
-                "SETTINGS_REBOOT_PENDING",
-                "Exit File Transfer and reconnect after the reader restarts before writing any more settings",
-            ));
-        }
+        self.require_settings_ready(status)?;
         self.identity(status, cancel).await?;
         let verified = async {
             let response = send(

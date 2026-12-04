@@ -43,17 +43,21 @@ pub(super) fn boot_epoch(status: &Status) -> Result<i64> {
     Ok(status.observed_at_unix - uptime as i64)
 }
 
-fn allowlisted(key: &str, rc: bool) -> bool {
-    matches!(key, "language" | "keyboardLayouts")
-        || FRONT_BUTTONS.contains(&key)
-        || rc && key == "uiFontFamilyName"
+fn allowlisted(key: &str, firmware: Firmware, model: &str) -> bool {
+    match key {
+        "language" | "keyboardLayouts" => firmware.stock(),
+        "uiFontFamilyName" => firmware == Firmware::StockModern,
+        key => {
+            firmware.stock() && FRONT_BUTTONS.contains(&key) && board::remaps_front_buttons(model)
+        }
+    }
 }
 
-fn exposed(values: &Map<String, Value>, rc: bool) -> Value {
+fn exposed(values: &Map<String, Value>, firmware: Firmware, model: &str) -> Value {
     Value::Object(
         values
             .iter()
-            .filter(|(k, _)| allowlisted(k, rc))
+            .filter(|(k, _)| allowlisted(k, firmware, model))
             .map(|(k, v)| {
                 (
                     k.clone(),
@@ -68,6 +72,41 @@ fn exposed(values: &Map<String, Value>, rc: bool) -> Value {
     )
 }
 
+fn parse_settings(bytes: &[u8], firmware: Firmware) -> Result<Map<String, Value>> {
+    let settings: Map<String, Value> = serde_json::from_slice(bytes).map_err(|_| error())?;
+    // Stock 2.1 writes these two reader settings even when the UI font is at its default.
+    if firmware == Firmware::StockModern
+        && (!settings.get("fontFamily").is_some_and(Value::is_u64)
+            || !settings.get("fontSize").is_some_and(Value::is_u64)
+            || !settings
+                .get("uiFontFamilyName")
+                .is_none_or(Value::is_string))
+    {
+        return Err(error());
+    }
+    Ok(settings)
+}
+
+fn has_reader_font_settings(settings: &[settings::Setting]) -> bool {
+    ["fontFamily", "fontSize"]
+        .iter()
+        .all(|key| settings.iter().any(|setting| setting.key == *key))
+}
+
+fn no_settings_file() -> Error {
+    Error::new(
+        "NO_SAVED_DATA",
+        "The reader has no saved main settings file",
+    )
+}
+
+fn settings_conflict() -> Error {
+    Error::new(
+        "SETTINGS_FILE_CONFLICT",
+        "The current settings differ from the preview. Preview them again",
+    )
+}
+
 #[derive(Deserialize)]
 struct BackupRecord {
     device_id: String,
@@ -78,6 +117,13 @@ struct BackupRecord {
 }
 
 impl Wifi {
+    pub(super) fn require_settings_ready(&self, s: &Status) -> Result<()> {
+        if self.settings_pending(s)? {
+            return Err(pending_restart());
+        }
+        Ok(())
+    }
+
     pub(super) fn settings_pending(&self, s: &Status) -> Result<bool> {
         let Some(id) = s.device_id.as_deref() else {
             return Ok(false);
@@ -100,19 +146,67 @@ impl Wifi {
     ) -> Result<Vec<u8>> {
         self.read_record(s, SETTINGS_PATH, MAX_SETTINGS_BYTES, cancel)
             .await?
-            .ok_or_else(|| {
-                Error::new(
-                    "NO_SAVED_DATA",
-                    "The reader has no saved main settings file",
-                )
-            })
+            .ok_or_else(no_settings_file)
+    }
+
+    pub(super) async fn supports_system_settings_file(
+        &self,
+        s: &Status,
+        firmware: Firmware,
+        settings: &[settings::Setting],
+        cancel: &CancellationToken,
+    ) -> bool {
+        match self
+            .read_record(s, SETTINGS_PATH, MAX_SETTINGS_BYTES, cancel)
+            .await
+        {
+            Ok(Some(bytes)) => parse_settings(&bytes, firmware).is_ok(),
+            Ok(None) => has_reader_font_settings(settings),
+            Err(_) => false,
+        }
+    }
+
+    async fn initialize_settings_file(
+        &self,
+        s: &Status,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        self.identity(s, cancel).await?;
+        if self
+            .read_record(s, SETTINGS_PATH, MAX_SETTINGS_BYTES, cancel)
+            .await?
+            .is_some()
+        {
+            return Err(settings_conflict());
+        }
+        // Stock firmware saves its in-memory configuration even without changes.
+        let _ = send(
+            self.client
+                .post(format!("{}/api/settings", s.origin))
+                .json(&json!({})),
+            cancel,
+        )
+        .await;
+        match self.read_system_settings(s, cancel).await {
+            Ok(bytes) => {
+                self.identity(s, cancel).await?;
+                Ok(bytes)
+            }
+            Err(_) => {
+                check(cancel)?;
+                Err(Error::new(
+                    "SETTINGS_FILE_INIT_UNVERIFIED",
+                    "The reader did not provide the saved configuration. Preview again before applying.",
+                ))
+            }
+        }
     }
 
     async fn restore_values(
         &self,
         s: &Status,
         backup_id: &str,
-        rc: bool,
+        firmware: Firmware,
         cancel: &CancellationToken,
     ) -> Result<Map<String, Value>> {
         let record = self
@@ -141,12 +235,12 @@ impl Wifi {
                 "The local backup differs from its saved SHA-256",
             ));
         }
-        let original: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| error())?;
+        let original = parse_settings(&bytes, firmware)?;
         let keys = ["language", "keyboardLayouts", "uiFontFamilyName"]
             .into_iter()
             .chain(FRONT_BUTTONS);
         Ok(keys
-            .filter(|k| allowlisted(k, rc))
+            .filter(|k| allowlisted(k, firmware, &s.device))
             .map(|k| (k.into(), original.get(k).cloned().unwrap_or(Value::Null)))
             .collect())
     }
@@ -156,13 +250,13 @@ impl Wifi {
         s: &Status,
         original: &Map<String, Value>,
         patch: Map<String, Value>,
-        rc: bool,
+        firmware: Firmware,
         cancel: &CancellationToken,
     ) -> Result<(Map<String, Value>, Value)> {
         let mut new_settings = original.clone();
         let mut changes = Map::new();
         for (key, value) in patch {
-            if !allowlisted(&key, rc) {
+            if !allowlisted(&key, firmware, &s.device) {
                 return Err(Error::new(
                     "SETTINGS_KEY_UNSUPPORTED",
                     "The requested system setting is unavailable on this firmware",
@@ -180,11 +274,17 @@ impl Wifi {
                         .as_u64()
                         .is_some_and(|mask| mask <= 0x03ff && mask & 0x000f != 0),
                     "uiFontFamilyName" => {
-                        if let Some(family) = value.as_str().filter(|family| family.len() <= 31) {
-                            self.font_list(s, cancel).await?.supports_ui_font(family)
-                        } else {
-                            false
-                        }
+                        let family = value
+                            .as_str()
+                            .filter(|family| family.len() <= 31)
+                            .ok_or_else(|| {
+                                Error::new(
+                                    "SETTINGS_VALUE_UNSUPPORTED",
+                                    "The UI font family name must fit within 31 bytes.",
+                                )
+                            })?;
+                        self.font_list(s, cancel).await?.validate_ui_font(family)?;
+                        true
                     }
                     _ => value.as_u64().is_some_and(|v| v <= 3),
                 };
@@ -235,14 +335,14 @@ impl Wifi {
         ctx: &Context,
     ) -> Result {
         let cancel = &ctx.cancel;
-        let firmware = self.reading_firmware(s, cancel).await?;
-        if !matches!(firmware, Some(Firmware::Stock | Firmware::StockRc)) {
+        let Some(firmware @ (Firmware::Stock | Firmware::StockModern)) =
+            self.file_transfer_firmware(s, cancel).await?
+        else {
             return Err(Error::new(
                 "SETTINGS_FILE_UNSUPPORTED",
                 "Controlled system settings are available on supported stock CrossPoint releases",
             ));
-        }
-        let rc = firmware == Some(Firmware::StockRc);
+        };
         let id = s.device_id.as_deref().ok_or_else(missing_id)?;
         let preview = flag(args, "preview", true);
         let _lock = (!preview)
@@ -256,19 +356,32 @@ impl Wifi {
         if restore.is_some() && args.get("values").is_some() {
             return Err(error());
         }
-        let source = self.read_system_settings(s, cancel).await?;
-        let base = files::digest(&source);
-        let original: Map<String, Value> = serde_json::from_slice(&source).map_err(|_| error())?;
+        let source = self
+            .read_record(s, SETTINGS_PATH, MAX_SETTINGS_BYTES, cancel)
+            .await?;
+        let base = files::digest(source.as_deref().unwrap_or_default());
+        let original = if let Some(bytes) = &source {
+            parse_settings(bytes, firmware)?
+        } else if has_reader_font_settings(&self.settings(s, false, cancel).await?) {
+            Map::new()
+        } else {
+            return Err(no_settings_file());
+        };
         let patch = if let Some(backup_id) = restore {
-            self.restore_values(s, backup_id, rc, cancel).await?
+            self.restore_values(s, backup_id, firmware, cancel).await?
         } else {
             args["values"].as_object().cloned().unwrap_or_default()
         };
-        let (new_settings, changes) = self.system_patch(s, &original, patch, rc, cancel).await?;
+        let (new_settings, changes) = self
+            .system_patch(s, &original, patch.clone(), firmware, cancel)
+            .await?;
         self.identity(s, cancel).await?;
-        let mut data = json!({"preview_only":preview,"changes":changes,"current":exposed(&original,rc),
+        let mut data = json!({"preview_only":preview,"changes":changes,"current":exposed(&original,firmware,&s.device),
             "base_sha256":base,"pending_reboot":pending,"settings_path":SETTINGS_PATH,
-            "language_codes":BASE_LANGUAGES});
+            "settings_file_exists":source.is_some()});
+        if allowlisted("language", firmware, &s.device) {
+            data["language_codes"] = json!(BASE_LANGUAGES);
+        }
         if preview {
             return Ok(completed(Some(s), data));
         }
@@ -279,15 +392,30 @@ impl Wifi {
             ));
         }
         if args["base_sha256"] != base {
-            return Err(Error::new(
-                "SETTINGS_FILE_CONFLICT",
-                "The current settings differ from the preview. Preview them again",
-            ));
+            return Err(settings_conflict());
         }
         if changes.as_object().unwrap().is_empty() {
             return Ok(completed(Some(s), data));
         }
         boot_epoch(s)?;
+        let (source, new_settings) = match source {
+            Some(bytes) => (bytes, new_settings),
+            None => {
+                let bytes = self.initialize_settings_file(s, cancel).await?;
+                let original = parse_settings(&bytes, firmware)?;
+                let (new_settings, actual_changes) = self
+                    .system_patch(s, &original, patch, firmware, cancel)
+                    .await?;
+                data["settings_file_initialized"] = json!(true);
+                data["current"] = exposed(&original, firmware, &s.device);
+                data["changes"] = actual_changes;
+                if data["changes"].as_object().is_some_and(Map::is_empty) {
+                    return Ok(completed(Some(s), data));
+                }
+                (bytes, new_settings)
+            }
+        };
+        let base = files::digest(&source);
         let bytes = (serde_json::to_string_pretty(&new_settings).unwrap() + "\n").into_bytes();
         if bytes.len() > MAX_SETTINGS_BYTES {
             return Err(error());

@@ -78,6 +78,7 @@ fn too_large() -> Error {
 pub(crate) async fn optimize(
     source: Source,
     device: &str,
+    preserve_fonts: bool,
     cancel: &CancellationToken,
 ) -> Result<(Source, Optimization)> {
     // The File Transfer page also uses the X4 profile when it cannot identify X3 or X4.
@@ -88,7 +89,7 @@ pub(crate) async fn optimize(
             cancel: &cancel,
             start: Instant::now(),
         };
-        let (bytes, report) = convert(&source.bytes, profile, &budget)?;
+        let (bytes, report) = convert(&source.bytes, profile, preserve_fonts, &budget)?;
         Ok((
             Source {
                 name: source.name,
@@ -207,6 +208,7 @@ fn is_raster(path: &str) -> bool {
 fn convert(
     input: &[u8],
     profile: &'static str,
+    preserve_fonts: bool,
     budget: &Budget<'_>,
 ) -> Result<(Vec<u8>, Optimization)> {
     let bounds = if profile == "X3" {
@@ -234,7 +236,8 @@ fn convert(
             "Optimizing a signed EPUB would invalidate its signature. Use optimize_epub=false to upload the signed original",
         ));
     }
-    let mut publication = publication::Publication::load(&mut archive, &index, budget)?;
+    let mut publication =
+        publication::Publication::load(&mut archive, &index, preserve_fonts, budget)?;
     let mut reserved = index.keys().map(|name| name.to_lowercase()).collect();
     let mut processed = HashSet::new();
     let (mut converted, mut preserved, mut image_bytes) = (0, 0, 0usize);

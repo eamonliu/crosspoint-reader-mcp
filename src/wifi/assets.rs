@@ -24,26 +24,48 @@ struct FontAsset {
 }
 
 impl FontRegistry {
-    pub(super) fn supports_ui_font(&self, family: &str) -> bool {
-        self.families.iter().any(|entry| {
-            entry.name == family
-                && ([8, 10, 12].iter().all(|size| entry.sizes.contains(size))
-                    || self.vector_fonts == Some(true) && entry.sizes.contains(&0))
-        })
+    pub(super) fn validate_ui_font(&self, family: &str) -> Result<()> {
+        let entry = self.families.iter().find(|entry| entry.name == family).ok_or_else(|| {
+            Error::new(
+                "SETTINGS_VALUE_UNSUPPORTED",
+                format!("UI font family {family:?} is not installed. Use epaper_list_fonts to check the installed family names."),
+            )
+        })?;
+        let missing: Vec<_> = [8, 10, 12]
+            .into_iter()
+            .filter(|size| !entry.sizes.contains(size))
+            .collect();
+        if missing.is_empty() || self.vector_fonts == Some(true) && entry.sizes.contains(&0) {
+            return Ok(());
+        }
+        let message = if entry.sizes.contains(&0) {
+            format!(
+                "The reader does not report vector UI font support for {family:?}. Use a CPFONT family with 8, 10, and 12 pt."
+            )
+        } else {
+            format!(
+                "The installed UI font family {family:?} is missing CPFONT sizes {missing:?} pt. Use epaper_install_font and set sizes to {missing:?}."
+            )
+        };
+        Err(Error::new("SETTINGS_VALUE_UNSUPPORTED", message))
     }
 }
 
 impl Wifi {
-    pub(super) async fn baseline(&self, s: &Status, cancel: &CancellationToken) -> Result<bool> {
-        if (s.version != "2.0.0" && !reading::rc_version(&s.version)) || s.device != "X3" {
-            return Ok(false);
-        }
-        let response = send(
-            self.client.get(format!("{}/api/status-bars", s.origin)),
-            cancel,
-        )
-        .await?;
-        Ok(response.status() == StatusCode::NOT_FOUND)
+    pub(super) async fn stock_sleep_modes(
+        &self,
+        s: &Status,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        Ok(self
+            .file_transfer_firmware(s, cancel)
+            .await?
+            .is_some_and(reading::Firmware::stock)
+            && self
+                .settings(s, true, cancel)
+                .await?
+                .iter()
+                .any(settings::sleep_mode))
     }
 
     pub(super) async fn font_list(
@@ -86,18 +108,22 @@ impl Wifi {
     pub(super) async fn install_font(&self, args: &Value, ctx: &Context) -> Result {
         let cancel = &ctx.cancel;
         let family = text(args, "font_family_name");
-        let fonts = font::prepare(args, cancel).await?;
         let s = self.connect(ctx).await?;
         if s.device_id.is_none() {
             return Err(missing_id());
         }
-        if !self.baseline(&s, cancel).await? {
+        if !self
+            .file_transfer_firmware(&s, cancel)
+            .await?
+            .is_some_and(reading::Firmware::stock)
+        {
             return Err(Error::new(
                 "FONT_INSTALL_UNSUPPORTED",
-                "Wi-Fi font installation is enabled for supported CrossPoint firmware on X3",
+                "Wi-Fi font installation requires a supported stock CrossPoint font upload API",
             ));
         }
         let registry = self.font_list(&s, cancel).await?;
+        let fonts = font::prepare(args, cancel).await?;
         let existing_family = registry
             .families
             .iter()
@@ -260,21 +286,13 @@ impl Wifi {
                 "Use deactivate_fixed when installing a gallery",
             ));
         }
-        let unsupported = || {
-            Error::new(
+        if !self.stock_sleep_modes(s, cancel).await? {
+            return Err(Error::new(
                 "SLEEP_UNSUPPORTED",
-                "Fixed sleep images are available for supported CrossPoint firmware on X3 with the verified sleep mode",
-            )
-        };
-        if !self.baseline(s, cancel).await?
-            || !self
-                .settings(s, true, cancel)
-                .await?
-                .iter()
-                .any(settings::sleep_mode)
-        {
-            return Err(unsupported());
+                "The reader does not expose the supported custom sleep modes",
+            ));
         }
+        let panel = sleep_panel(s, args)?;
         let preview = flag(args, "preview", true);
         let original = self.entry(s, "/sleep.bmp", cancel).await?;
         if !preview && let Some(original) = &original {
@@ -293,8 +311,9 @@ impl Wifi {
         }
         if !preview {
             self.identity(s, cancel).await?;
+            self.require_settings_ready(s)?;
         }
-        let image = build_image(text(args, "local_path"), args, cancel).await?;
+        let image = build_image(text(args, "local_path"), panel, args, cancel).await?;
         let mode = sleep_mode_value(args);
         let preview_receipt = files::export(&image_name("preview"), &image.preview, cancel)?;
         let digest = files::digest(&image.bmp);
@@ -302,7 +321,7 @@ impl Wifi {
         let mut data = json!({"preview":preview_receipt,"width":image.width,"height":image.height,
             "replacing":original.is_some(),"device_path":"/sleep.bmp","file_verified":false,"mode_verified":false,
             "pending_device_confirmation":false,
-            "device_image":{"width":sleep::WIDTH,"height":sleep::HEIGHT,"bits_per_pixel":2,"bytes":size,"sha256":digest}});
+            "device_image":{"width":panel.0,"height":panel.1,"bits_per_pixel":2,"bytes":size,"sha256":digest}});
         if preview {
             return Ok(completed(Some(s), data));
         }
@@ -388,12 +407,6 @@ pub(super) struct Asset {
 }
 
 impl Asset {
-    pub(super) fn bytes(&self) -> usize {
-        self.bytes.len()
-    }
-    pub(super) fn sha256(&self) -> &str {
-        &self.digest
-    }
     pub(super) fn new(path: String, bytes: Vec<u8>) -> Self {
         let digest = files::digest(&bytes);
         Self {
@@ -406,6 +419,7 @@ impl Asset {
 
 async fn build_image(
     path: &str,
+    panel: (u32, u32),
     args: &Value,
     cancel: &CancellationToken,
 ) -> Result<sleep::SleepImage> {
@@ -413,11 +427,33 @@ async fn build_image(
     let cover = args["fit"] == "cover";
     let landscape = args["orientation"] == "landscape";
     cancellable(cancel, async {
-        tokio::task::spawn_blocking(move || sleep::build(&source.bytes, cover, landscape))
+        tokio::task::spawn_blocking(move || sleep::build(&source.bytes, panel, cover, landscape))
             .await
             .map_err(|_| Error::new("IMAGE_CONTENT", "Could not process the source image"))?
     })
     .await
+}
+
+pub(super) fn sleep_panel(s: &Status, args: &Value) -> Result<(u32, u32)> {
+    if let Some(panel) = board::panel_size(&s.device) {
+        return Ok(panel);
+    }
+    let size = &args["panel_size"];
+    let width = size["width"]
+        .as_u64()
+        .filter(|width| (1..=2048).contains(width));
+    let height = size["height"]
+        .as_u64()
+        .filter(|height| (1..=3072).contains(height));
+    width
+        .zip(height)
+        .map(|(w, h)| (w as u32, h as u32))
+        .ok_or_else(|| {
+            Error::new(
+                "DISPLAY_SIZE_REQUIRED",
+                "Provide panel_size with the reader's logical portrait width and height",
+            )
+        })
 }
 
 fn sleep_mode_value(args: &Value) -> i64 {
@@ -551,7 +587,7 @@ impl Wifi {
 
     pub(super) async fn sleep_gallery(&self, s: &Status, args: &Value, ctx: &Context) -> Result {
         let cancel = &ctx.cancel;
-        let firmware = self.reading_firmware(s, cancel).await?;
+        let firmware = self.file_transfer_firmware(s, cancel).await?;
         let is_ink = firmware == Some(reading::Firmware::CrossInk);
         let mode_setting = if is_ink {
             settings::ink_sleep_mode
@@ -559,7 +595,7 @@ impl Wifi {
             settings::sleep_mode
         };
         if firmware.is_none()
-            || s.device != "X3"
+            || is_ink && !matches!(s.device.as_str(), "X3" | "xteink_x3" | "xteink_x3_uc8279")
             || !self
                 .settings(s, true, cancel)
                 .await?
@@ -568,10 +604,11 @@ impl Wifi {
         {
             return Err(Error::new(
                 "SLEEP_UNSUPPORTED",
-                "Sleep galleries are enabled on X3 with supported CrossPoint or CrossInk 2.0.0 firmware",
+                "The reader does not expose a supported sleep gallery mode",
             ));
         }
         let preview = flag(args, "preview", true);
+        let panel = sleep_panel(s, args)?;
         let root = if is_ink {
             self.ink_gallery_directory(s, cancel).await?
         } else {
@@ -591,8 +628,11 @@ impl Wifi {
                 "CrossInk galleries take priority over the fixed fallback image",
             ));
         }
-        if !preview && s.device_id.is_none() {
-            return Err(missing_id());
+        if !preview {
+            if s.device_id.is_none() {
+                return Err(missing_id());
+            }
+            self.require_settings_ready(s)?;
         }
         let mut assets = Vec::new();
         let mut previews = Vec::new();
@@ -601,8 +641,13 @@ impl Wifi {
             .as_array()
             .expect("validated gallery paths")
         {
-            let image =
-                build_image(path.as_str().expect("validated source path"), args, cancel).await?;
+            let image = build_image(
+                path.as_str().expect("validated source path"),
+                panel,
+                args,
+                cancel,
+            )
+            .await?;
             let digest = files::digest(&image.bmp);
             if !seen.insert(digest.clone()) {
                 continue;

@@ -146,6 +146,8 @@ impl Drop for Mcp {
 
 struct State {
     id: String,
+    reports_identity: bool,
+    embedded_fonts: bool,
     model: &'static str,
     version: &'static str,
     uptime: u32,
@@ -159,6 +161,8 @@ struct State {
     download_barrier: Option<Barrier>,
     deny_saved_data: bool,
     crossink: bool,
+    vector_fonts: Option<bool>,
+    settings_to_persist: Option<Vec<u8>>,
     networks: Vec<Value>,
     servers: Vec<Value>,
 }
@@ -167,6 +171,8 @@ impl State {
     fn new() -> Self {
         Self {
             id: DEVICE.into(),
+            reports_identity: true,
+            embedded_fonts: false,
             model: "X3",
             version: "2.0.0",
             uptime: 300,
@@ -200,6 +206,8 @@ impl State {
             download_barrier: None,
             deny_saved_data: false,
             crossink: false,
+            vector_fonts: None,
+            settings_to_persist: None,
             networks: vec![
                 json!({"ssid":"Home","hasPassword":true,"isLastConnected":true,"password":"network-test-secret"}),
             ],
@@ -218,9 +226,12 @@ impl State {
         match (req.method.as_str(), req.url.path()) {
             ("GET", "/api/status") => {
                 assert_eq!(req.get("plugin").as_deref(), Some("cp-link-mcp"));
-                json(
-                    json!({"firmwareFamily":"crosspoint","version":self.version,"device":self.model,"mode":"STA","deviceId":self.id,"rssi":-53,"uptime":self.uptime}),
-                )
+                let mut status = json!({"firmwareFamily":"crosspoint","version":self.version,"device":self.model,
+                    "mode":"STA","rssi":-53,"uptime":self.uptime,"embeddedFonts":self.embedded_fonts});
+                if self.reports_identity {
+                    status["deviceId"] = json!(self.id);
+                }
+                json(status)
             }
             ("GET", "/api/status-bars") if self.crossink => json(json!({"layouts":[]})),
             ("GET", "/api/files") => {
@@ -314,6 +325,10 @@ impl State {
                     assert!(self.settings.get(key).is_some());
                     self.settings[key] = value.clone();
                 }
+                if let Some(settings) = self.settings_to_persist.as_ref() {
+                    self.files
+                        .insert("/.crosspoint/settings.json".into(), settings.clone());
+                }
                 self.writes.push(values.to_string());
                 if self.lose_reply {
                     return None;
@@ -391,15 +406,17 @@ impl State {
                 let sizes: Vec<_> = files
                     .iter()
                     .map(|x| {
-                        x["name"]
-                            .as_str()
-                            .unwrap()
-                            .split_once('_')
-                            .unwrap()
-                            .1
-                            .trim_end_matches(".cpfont")
-                            .parse::<u8>()
-                            .unwrap()
+                        let name = x["name"].as_str().unwrap();
+                        if name.ends_with(".ttf") {
+                            0
+                        } else {
+                            name.split_once('_')
+                                .unwrap()
+                                .1
+                                .trim_end_matches(".cpfont")
+                                .parse::<u8>()
+                                .unwrap()
+                        }
                     })
                     .collect();
                 let families = if files.is_empty() {
@@ -407,7 +424,11 @@ impl State {
                 } else {
                     vec![json!({"name":"Fixture","sizes":sizes,"files":files})]
                 };
-                json(json!({"maxFamilies":32,"families":families}))
+                let mut registry = json!({"maxFamilies":32,"families":families});
+                if let Some(vector_fonts) = self.vector_fonts {
+                    registry["vectorFonts"] = json!(vector_fonts);
+                }
+                json(registry)
             }
             ("POST", "/api/fonts/upload") => {
                 assert!(req.body.starts_with(format!("--{}\r\nContent-Disposition: form-data; name=\"family\"\r\n\r\nFixture\r\n",req.boundary()).as_bytes()));
@@ -951,6 +972,7 @@ fn reads_persisted_book_data_and_rejects_ambiguous_records() {
     const BOOKMARKS: &str = "/.crosspoint/bookmarks/books_Story.json";
     let root = local();
     let reader = Reader::new();
+    reader.state.lock().unwrap().model = "sticky";
     let mut mcp = Mcp::new(root.path(), &reader.addr);
     assert_eq!(
         mcp.call("list_recent_books", json!({}))["code"],
@@ -1170,6 +1192,7 @@ fn manages_saved_credentials_without_echoing_secrets() {
 fn verifies_dictionary_and_gallery_before_changing_modes() {
     let root = local();
     let reader = Reader::new();
+    reader.state.lock().unwrap().model = "m5stack_paper_mono";
     let mut mcp = Mcp::new(root.path(), &reader.addr);
     let idx = root.path().join("uploads/sample.idx");
     let dict = root.path().join("uploads/sample.dict.dz");
@@ -1232,6 +1255,8 @@ fn verifies_dictionary_and_gallery_before_changing_modes() {
     let preview = mcp.ok("set_sleep_image", args.clone());
     assert_eq!(preview["fixed_image_blocks_gallery"], true);
     assert_eq!(preview["previews"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["previews"][0]["width"], 480);
+    assert_eq!(preview["previews"][0]["height"], 800);
     assert!(!reader.state.lock().unwrap().folders.contains("/sleep"));
     args["preview"] = json!(false);
     assert_eq!(
@@ -1441,7 +1466,8 @@ fn reads_rc_sessions_and_exports_saved_vocabulary() {
     });
     {
         let mut state = reader.state.lock().unwrap();
-        state.version = "2.1.0-rc+a2b0d48";
+        state.model = "eego_a4";
+        state.version = "2.1.0-rc+ee5e25e";
         state.settings["vocabularyHistoryEnabled"] = json!(0);
         state.settings["sideButtonFollowOrientation"] = json!(0);
         // 2026-01-01 15:59:50 UTC is 23:59:50 at the recorded offset.
@@ -1512,7 +1538,7 @@ fn reads_rc_sessions_and_exports_saved_vocabulary() {
         let mut state = reader.state.lock().unwrap();
         state.files.insert(
             "/.crosspoint/settings.json".into(),
-            br#"{"language":"EN"}"#.to_vec(),
+            br#"{"language":"EN","fontFamily":1,"fontSize":16}"#.to_vec(),
         );
         for size in [8, 10] {
             state
@@ -1521,9 +1547,13 @@ fn reads_rc_sessions_and_exports_saved_vocabulary() {
         }
     }
     let ui_font = json!({"values":{"uiFontFamilyName":"Fixture"}});
-    assert_eq!(
-        mcp.call("update_system_settings_file", ui_font.clone())["code"],
-        "SETTINGS_VALUE_UNSUPPORTED"
+    let result = mcp.call("update_system_settings_file", ui_font.clone());
+    assert_eq!(result["code"], "SETTINGS_VALUE_UNSUPPORTED");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("sizes [12] pt")
     );
     reader
         .state
@@ -1534,9 +1564,206 @@ fn reads_rc_sessions_and_exports_saved_vocabulary() {
     let font = mcp.ok("update_system_settings_file", ui_font);
     assert_eq!(font["changes"]["uiFontFamilyName"]["requested"], "Fixture");
     reader.state.lock().unwrap().version = "2.1.0-rc+0123456";
+    assert_eq!(mcp.ok("get_reading_history", json!({}))["session_count"], 2);
+    reader.state.lock().unwrap().version = "3.0.0";
     assert_eq!(
         mcp.call("get_reading_history", json!({}))["code"],
         "READING_DATA_UNSUPPORTED"
+    );
+}
+
+#[test]
+fn installs_and_applies_a_ui_font_on_crosspoint_21_x4_pro() {
+    let root = local();
+    let reader = Reader::new();
+    let path = "/.crosspoint/settings.json";
+    let original = br#"{"fontFamily":1,"fontSize":16,"language":"EN","unrelated":true}"#;
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.model = "xteink_x4_pro";
+        state.version = "2.1.0-rc+ee5e25e";
+        state.vector_fonts = Some(true);
+        state.settings_to_persist = Some(original.to_vec());
+        for size in [12, 14, 16, 18] {
+            state
+                .files
+                .insert(format!("/.fonts/Fixture/Fixture_{size}.cpfont"), vec![size]);
+        }
+    }
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let caps = mcp.ok("get_capabilities", json!({}));
+    let tools = caps["tools"].as_array().unwrap();
+    assert!(tools.contains(&json!("epaper_install_font")));
+    assert!(tools.contains(&json!("epaper_update_system_settings_file")));
+    assert!(tools.contains(&json!("epaper_set_sleep_overlay")));
+    assert!(tools.contains(&json!("epaper_stage_firmware_update")));
+    assert_eq!(caps["firmware_versions"], json!(["2.0.0", "2.1.0rc03"]));
+    assert_eq!(caps["panel_size"], json!({"width":480,"height":800}));
+
+    let values = json!({"uiFontFamilyName":"Fixture","language":"DE","keyboardLayouts":5});
+    let result = mcp.call("update_system_settings_file", json!({"values":values}));
+    assert_eq!(result["code"], "SETTINGS_VALUE_UNSUPPORTED");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("sizes [8, 10] pt")
+    );
+    let args =
+        json!({"local_path":fixture(root.path()),"font_family_name":"Fixture","sizes":[8,10]});
+    let uploaded = mcp.ok("install_font", args.clone());
+    let installed = uploaded["files"].as_array().unwrap();
+    assert_eq!(installed.len(), 2);
+    for (file, size) in installed.iter().zip([8, 10]) {
+        assert_eq!(
+            file["path"],
+            format!("/.fonts/Fixture/Fixture_{size}.cpfont")
+        );
+        assert_eq!(file["size_pt"], size);
+    }
+    assert_eq!(
+        reader.state.lock().unwrap().files["/.fonts/Fixture/Fixture_12.cpfont"],
+        [12]
+    );
+    assert_eq!(mcp.call("install_font", args)["code"], "TARGET_EXISTS");
+
+    assert_eq!(
+        mcp.call(
+            "update_system_settings_file",
+            json!({"values":{"frontButtonBack":1}})
+        )["code"],
+        "SETTINGS_KEY_UNSUPPORTED"
+    );
+    let preview = mcp.ok("update_system_settings_file", json!({"values":values}));
+    assert_eq!(
+        preview["changes"]["uiFontFamilyName"]["requested"],
+        "Fixture"
+    );
+    assert_eq!(preview["settings_file_exists"], false);
+    {
+        let state = reader.state.lock().unwrap();
+        assert!(!state.files.contains_key(path));
+        assert!(state.writes.is_empty());
+    }
+    assert_eq!(
+        mcp.call(
+            "update_system_settings_file",
+            json!({"values":values,"preview":false,"base_sha256":preview["base_sha256"]})
+        )["code"],
+        "CONFIRMATION_REQUIRED"
+    );
+    assert!(reader.state.lock().unwrap().writes.is_empty());
+    let applied = mcp.ok(
+        "update_system_settings_file",
+        json!({"values":values,"preview":false,"confirmed":true,"base_sha256":preview["base_sha256"]}),
+    );
+    assert_eq!(applied["verified"], true);
+    assert_eq!(applied["pending_reboot"], true);
+    assert_eq!(applied["settings_file_initialized"], true);
+    assert_eq!(applied["changes"]["language"]["previous"], "EN");
+    assert_eq!(applied["changes"]["language"]["requested"], "DE");
+    assert_eq!(reader.state.lock().unwrap().writes, ["{}"]);
+    let saved: Value = serde_json::from_slice(&reader.state.lock().unwrap().files[path]).unwrap();
+    assert_eq!(
+        saved,
+        json!({"fontFamily":1,"fontSize":16,"language":"DE","keyboardLayouts":5,"unrelated":true,"uiFontFamilyName":"Fixture"})
+    );
+    let backup = applied["backup_id"].as_str().unwrap();
+    assert_eq!(
+        fs::read(root.path().join(format!("exports/settings-{backup}.json"))).unwrap(),
+        original
+    );
+    reader.state.lock().unwrap().uptime = 2;
+    let restore = mcp.ok("update_system_settings_file", json!({"backup_id":backup}));
+    assert_eq!(
+        restore["changes"]["uiFontFamilyName"]["previous"],
+        "Fixture"
+    );
+    assert!(restore["changes"]["uiFontFamilyName"]["requested"].is_null());
+}
+
+#[test]
+fn checks_firmware_and_saved_settings_before_enabling_newer_font_tools() {
+    let root = local();
+    let reader = Reader::new();
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let path = "/.crosspoint/settings.json";
+    let settings = br#"{"fontFamily":1,"fontSize":16}"#;
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.model = "onepage";
+        state.version = "2.1.1";
+        state.vector_fonts = Some(true);
+        state
+            .files
+            .insert(path.into(), br#"{"fontFamily":"unexpected"}"#.to_vec());
+        state
+            .files
+            .insert("/.fonts/Fixture/Fixture.ttf".into(), vec![1]);
+    }
+    let has_tool = |caps: &Value, tool| caps["tools"].as_array().unwrap().contains(&json!(tool));
+    let patch = json!({"values":{"uiFontFamilyName":"Fixture"}});
+    let caps = mcp.ok("get_capabilities", json!({}));
+    assert!(has_tool(&caps, "epaper_install_font"));
+    assert!(!has_tool(&caps, "epaper_update_system_settings_file"));
+    assert_eq!(
+        mcp.call("update_system_settings_file", patch.clone())["code"],
+        "SETTINGS_FILE_FORMAT"
+    );
+    reader
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .insert(path.into(), settings.to_vec());
+    let caps = mcp.ok("get_capabilities", json!({}));
+    assert!(has_tool(&caps, "epaper_update_system_settings_file"));
+    mcp.ok("update_system_settings_file", patch.clone());
+    let values = json!({"language":"DE","keyboardLayouts":5});
+    let preview = mcp.ok("update_system_settings_file", json!({"values":values}));
+    assert_eq!(preview["changes"]["language"]["requested"], "DE");
+    assert_eq!(preview["changes"]["keyboardLayouts"]["requested"], 5);
+    let applied = mcp.ok(
+        "update_system_settings_file",
+        json!({
+            "values":values,"preview":false,"confirmed":true,"base_sha256":preview["base_sha256"]
+        }),
+    );
+    assert_eq!(applied["verified"], true);
+    let state = reader.state.lock().unwrap();
+    let saved: Value = serde_json::from_slice(&state.files[path]).unwrap();
+    assert_eq!(
+        saved,
+        json!({"fontFamily":1,"fontSize":16,"language":"DE","keyboardLayouts":5})
+    );
+    drop(state);
+    reader.state.lock().unwrap().vector_fonts = Some(false);
+    let result = mcp.call("update_system_settings_file", patch.clone());
+    assert_eq!(result["code"], "SETTINGS_VALUE_UNSUPPORTED");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("vector UI font support")
+    );
+    let result = mcp.call(
+        "update_system_settings_file",
+        json!({"values":{"uiFontFamilyName":"Missing"}}),
+    );
+    assert_eq!(result["code"], "SETTINGS_VALUE_UNSUPPORTED");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("not installed")
+    );
+    reader.state.lock().unwrap().crossink = true;
+    let caps = mcp.ok("get_capabilities", json!({}));
+    assert!(!has_tool(&caps, "epaper_install_font"));
+    assert!(!has_tool(&caps, "epaper_update_system_settings_file"));
+    assert_eq!(
+        mcp.call("update_system_settings_file", patch)["code"],
+        "SETTINGS_FILE_UNSUPPORTED"
     );
 }
 
@@ -1644,6 +1871,7 @@ fn backs_up_and_restores_system_settings_with_a_restart_boundary() {
 fn installs_a_verified_alpha_overlay_and_keeps_the_original_backup() {
     let root = local();
     let reader = Reader::new();
+    reader.state.lock().unwrap().model = "eego_a4";
     let mut mcp = Mcp::new(root.path(), &reader.addr);
     let source = root.path().join("uploads/overlay.png");
     let fixture = image::RgbaImage::from_fn(20, 30, |x, _| {
@@ -1663,6 +1891,8 @@ fn installs_a_verified_alpha_overlay_and_keeps_the_original_backup() {
     let mut args = json!({"local_path":source,"mode":"cover_transparent"});
     let preview = mcp.ok("set_sleep_overlay", args.clone());
     assert_eq!(preview["device_image"]["bits_per_pixel"], 32);
+    assert_eq!(preview["device_image"]["width"], 552);
+    assert_eq!(preview["device_image"]["height"], 768);
     assert_eq!(preview["file_verified"], false);
     assert_eq!(
         reader.state.lock().unwrap().files["/sleep-overlay.bmp"],
@@ -1681,6 +1911,8 @@ fn installs_a_verified_alpha_overlay_and_keeps_the_original_backup() {
     let state = reader.state.lock().unwrap();
     assert_eq!(state.settings["sleepScreen"], 8);
     let bmp = &state.files["/sleep-overlay.bmp"];
+    assert_eq!(&bmp[18..22], &552u32.to_le_bytes());
+    assert_eq!(&bmp[22..26], &768u32.to_le_bytes());
     assert_eq!(&bmp[28..30], &32u16.to_le_bytes());
     assert_eq!(bmp[57], 0);
     assert_eq!(bmp[54 + 500 * 4 + 3], 128);
@@ -1724,7 +1956,11 @@ fn checks_published_firmware_before_staging() {
     fs::copy(release, &source).unwrap();
     args["target_version"] = json!("2.1.0rc");
     let preview = mcp.ok("stage_firmware_update", args.clone());
-    assert_eq!(preview["bytes"], 5691680);
+    let version = preview["target_version"].as_str().unwrap();
+    assert!(matches!(
+        (version, preview["bytes"].as_u64()),
+        ("2.1.0rc", Some(5_691_680)) | ("2.1.0rc03", Some(5_418_704))
+    ));
     assert_eq!(preview["staged"], false);
     assert!(!reader.state.lock().unwrap().folders.contains("/firmware"));
     args["preview"] = json!(false);
@@ -1747,6 +1983,31 @@ fn checks_published_firmware_before_staging() {
         mcp.call("stage_firmware_update", args)["code"],
         "TARGET_EXISTS"
     );
+    reader.state.lock().unwrap().model = "xteink_x4_pro";
+    let args = json!({"local_path":source,"target_version":"2.1.0rc"});
+    assert_eq!(
+        mcp.call("stage_firmware_update", args)["code"],
+        "FIRMWARE_CHECKSUM_MISMATCH"
+    );
+    if let Some(release) = std::env::var_os("CROSSPOINT_TEST_X4PRO_RC_IMAGE") {
+        fs::copy(release, &source).unwrap();
+        let args = json!({"local_path":source,"target_version":"2.1.0rc03"});
+        let preview = mcp.ok("stage_firmware_update", args);
+        assert_eq!(
+            preview["device_path"],
+            "/firmware/crosspoint-2.1.0rc03-x4pro.bin"
+        );
+        assert_eq!(preview["bytes"], 5_322_512);
+        assert_eq!(preview["staged"], false);
+        reader.state.lock().unwrap().model = "onepage";
+        assert_eq!(
+            mcp.call(
+                "stage_firmware_update",
+                json!({"local_path":source,"target_version":"2.1.0rc03"})
+            )["code"],
+            "FIRMWARE_CHECKSUM_MISMATCH"
+        );
+    }
 }
 
 #[test]
@@ -2043,6 +2304,89 @@ fn optimizes_epub_on_upload_and_preserves_original_when_disabled() {
         .read_to_end(&mut jpeg)
         .unwrap();
     assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 480);
+
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.model = "xteink_x4_pro";
+        state.embedded_fonts = true;
+    }
+    let kept = mcp.ok(
+        "upload_ebook",
+        json!({"local_path":source,"target_subdir":"embedded"}),
+    );
+    assert_eq!(kept["epub_optimization"]["embedded_fonts_removed"], 0);
+    assert_eq!(kept["epub_optimization"]["images_converted"], 1);
+    assert_eq!(kept["checksum_verified"], true);
+    let bytes = reader.state.lock().unwrap().files["/books/embedded/Fixture.epub"].clone();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut read = |name| {
+        let mut file = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut file)
+            .unwrap();
+        file
+    };
+    assert_eq!(read("EPUB/fonts/font.dat"), "embedded font bytes");
+    assert!(read("EPUB/book.opf").contains("fonts/font.dat"));
+    assert!(read("META-INF/encryption.xml").contains("fonts/font.dat"));
+    let css = read("EPUB/css/book.css");
+    assert!(css.contains("@font-face"));
+    assert!(css.contains("My%20Cover-optimized-1.jpg"));
+}
+
+#[test]
+fn capabilities_require_identity_for_writes_and_accept_explicit_panel_size() {
+    let root = local();
+    let reader = Reader::new();
+    {
+        let mut state = reader.state.lock().unwrap();
+        state.model = "custom_crosspoint_board";
+        state.version = "2.1.0-rc+1234567";
+        state.reports_identity = false;
+    }
+    let mut mcp = Mcp::new(root.path(), &reader.addr);
+    let caps = mcp.ok("get_capabilities", json!({}));
+    let tools = caps["tools"].as_array().unwrap();
+    for name in [
+        "epaper_upload_ebook",
+        "epaper_set_device_alias",
+        "epaper_select_device",
+        "epaper_update_settings",
+        "epaper_install_dictionary",
+        "epaper_stage_firmware_update",
+    ] {
+        assert!(!tools.contains(&json!(name)), "{name}");
+    }
+    for name in [
+        "epaper_list_files",
+        "epaper_get_reading_history",
+        "epaper_set_sleep_image",
+    ] {
+        assert!(tools.contains(&json!(name)), "{name}");
+    }
+    assert_eq!(caps["write_identity_available"], false);
+    assert!(caps["panel_size"].is_null());
+    assert_eq!(
+        mcp.call("set_device_alias", json!({"alias":"Reader"}))["code"],
+        "IDENTITY_UNAVAILABLE"
+    );
+    let image_path = root.path().join("uploads/sleep.png");
+    image::GrayImage::from_pixel(10, 10, image::Luma([0]))
+        .save(&image_path)
+        .unwrap();
+    let mut args = json!({"local_path":image_path,"orientation":"landscape"});
+    assert_eq!(
+        mcp.call("set_sleep_image", args.clone())["code"],
+        "DISPLAY_SIZE_REQUIRED"
+    );
+    args["panel_size"] = json!({"width":400,"height":600});
+    let preview = mcp.ok("set_sleep_image", args);
+    assert_eq!(preview["width"], 600);
+    assert_eq!(preview["height"], 400);
+    assert_eq!(preview["device_image"]["width"], 400);
+    assert_eq!(preview["device_image"]["height"], 600);
 }
 
 #[test]
