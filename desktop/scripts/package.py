@@ -24,6 +24,29 @@ def run(*command, cwd=ROOT, **kwargs):
     return subprocess.run(command, cwd=cwd, check=True, **kwargs)
 
 
+def windows_helper_env(target):
+    metadata = run("cargo", "metadata", "--locked", "--format-version", "1",
+                   "--filter-platform", target, capture_output=True, text=True)
+    packages = json.loads(metadata.stdout)["packages"]
+    zlib = next(package for package in packages if package["name"] == "libz-sys")
+    headers = Path(zlib["manifest_path"]).parent / "src" / "zlib"
+    if not (headers / "zlib.h").is_file():
+        raise SystemExit(f"Missing the bundled zlib headers in {headers}")
+
+    env = dict(os.environ)
+    # freetype-sys's published libpng build cannot see its dependency's headers.
+    target_env = target.replace('-', '_')
+    flags = f"CFLAGS_{target_env}"
+    env["CC_SHELL_ESCAPED_FLAGS"] = "1"
+    env[flags] = f'{env.get(flags, "")} -I"{headers.as_posix()}"'.strip()
+    if target == "aarch64-pc-windows-msvc":
+        # libpng also passes a preprocessed assembly file to the C compiler on ARM.
+        if not shutil.which("clang-cl"):
+            raise SystemExit("Windows ARM64 packaging requires LLVM clang-cl on PATH.")
+        env[f"CC_{target_env}"] = "clang-cl"
+    return env
+
+
 def package(target, signed, release_tag):
     tray = tomllib.loads((DESKTOP / "Cargo.toml").read_text())["package"]["version"]
     mcp = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
@@ -42,7 +65,9 @@ def package(target, signed, release_tag):
     output.mkdir(parents=True, exist_ok=True)
     os.environ["CARGO_TARGET_DIR"] = str(target_dir)
 
-    run("cargo", "build", "--locked", "--release", "-p", "crosspoint-reader-mcp", "--target", target)
+    helper_env = windows_helper_env(target) if windows else None
+    run("cargo", "build", "--locked", "--release", "-p", "crosspoint-reader-mcp", "--target", target,
+        env=helper_env)
     binary = target_dir / target / "release" / f"crosspoint-reader-mcp{extension}"
     staged = DESKTOP / "binaries" / f"crosspoint-reader-mcp-{target}{extension}"
     staged.parent.mkdir(parents=True, exist_ok=True)

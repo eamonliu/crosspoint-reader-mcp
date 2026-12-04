@@ -100,7 +100,7 @@ The integration tests launch the stdio server and connect it to a local mock rea
 
 ## Desktop builds and release validation
 
-Build on a native macOS Intel, macOS Apple Silicon, Windows x64, or Windows ARM64 host with the native C toolchain, Rust 1.93, Python 3.12 and the pinned packaging tools.
+Build on a native macOS Intel, macOS Apple Silicon, Windows x64, or Windows ARM64 host with the native C toolchain, Rust 1.93, Python 3.12 and the pinned packaging tools. On Windows ARM64, install LLVM and put `clang-cl` on `PATH`.
 
 ```sh
 cargo install tauri-cli --version 2.13.0 --locked

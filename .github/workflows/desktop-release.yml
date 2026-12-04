@@ -50,10 +50,44 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: true
+          cache-on-failure: true
       - name: Install pinned build tools
+        if: runner.os == 'macOS'
         run: |
           cargo install tauri-cli --version 2.13.0 --locked
           cargo install cargo-about --version 0.9.3 --locked --features cli
+      - name: Install pinned Windows build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: |
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'desktop-build-tools'
+          New-Item -ItemType Directory -Path $toolsDir | Out-Null
+          $releases = @(
+            @{ Repo = 'tauri-apps/tauri'; Tag = 'tauri-cli-v2.13.0'; Asset = "cargo-tauri-$env:PACKAGE_TARGET.zip" },
+            @{ Repo = 'EmbarkStudios/cargo-about'; Tag = '0.9.3'; Asset = "cargo-about-0.9.3-$env:PACKAGE_TARGET.tar.gz" }
+          )
+          foreach ($release in $releases) {
+            $assets = gh api "repos/$($release.Repo)/releases/tags/$($release.Tag)" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $digest = ($assets.assets | Where-Object name -eq $release.Asset).digest
+            $archive = Join-Path $toolsDir $release.Asset
+            gh release download $release.Tag --repo $release.Repo --pattern $release.Asset --output $archive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($digest -ne "sha256:$((Get-FileHash -Algorithm SHA256 $archive).Hash)") {
+              throw "Checksum mismatch for $($release.Asset)"
+            }
+            if ($release.Asset.EndsWith('.zip')) {
+              Expand-Archive $archive -DestinationPath $toolsDir
+            } else {
+              tar -xf $archive -C $toolsDir
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          Get-ChildItem $toolsDir -Recurse -File -Filter 'cargo-*.exe' |
+            ForEach-Object DirectoryName | Sort-Object -Unique | Add-Content -Path $env:GITHUB_PATH
       - name: Package for validation
         if: github.event_name == 'workflow_dispatch'
         run: python desktop/scripts/package.py "${{ matrix.target }}"
