@@ -1,4 +1,4 @@
-use crate::config::{Paths, Preferences, probe_env};
+use crate::config::{NAME, Paths, Preferences, probe_env};
 use crosspoint_desktop_status::{Device, Reachability};
 use serde_json::{Value, json};
 use std::{io, path::Path, process::Stdio, time::Duration};
@@ -134,7 +134,7 @@ async fn call(
 
 async fn handshake(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>) -> io::Result<()> {
     send(stdin, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"CrossPoint Reader Tray","version":env!("CARGO_PKG_VERSION")}
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":NAME,"version":env!("CARGO_PKG_VERSION")}
     }})).await?;
     if !response(stdout, 1).await?["protocolVersion"].is_string() {
         return Err(io::ErrorKind::InvalidData.into());

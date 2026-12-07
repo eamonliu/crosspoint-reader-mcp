@@ -11,6 +11,9 @@ import subprocess
 import tempfile
 import time
 
+DESKTOP = Path(__file__).resolve().parents[1]
+APP_NAME = json.loads((DESKTOP / "tauri.conf.json").read_text(encoding="utf-8"))["productName"]
+
 
 def run(*command, **kwargs):
     return subprocess.run(command, check=True, timeout=120, **kwargs)
@@ -58,12 +61,13 @@ def windows_architecture(expected, *executables):
 def windows(asset, version, root, signed, target):
     import winreg
 
-    uninstall_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CrossPoint Reader"
+    uninstall_key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_NAME}"
 
     def installed_path():
         for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
             try:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0, winreg.KEY_READ | view) as key:
+                    assert winreg.QueryValueEx(key, "DisplayName")[0] == APP_NAME
                     return Path(winreg.QueryValueEx(key, "InstallLocation")[0].strip('"'))
             except FileNotFoundError:
                 continue
@@ -75,12 +79,12 @@ def windows(asset, version, root, signed, target):
             if installed_path() is None and not (directory / "crosspoint-reader-mcp.exe").exists():
                 return
             time.sleep(0.1)
-        raise AssertionError("CrossPoint Reader uninstall did not finish.")
+        raise AssertionError(f"{APP_NAME} uninstall did not finish.")
 
     if installed_path() is not None:
-        raise SystemExit("Run installer smoke tests in a Windows account without CrossPoint Reader installed.")
+        raise SystemExit(f"Run installer smoke tests in a Windows account without {APP_NAME} installed.")
 
-    custom = root / "安装 CrossPoint Reader"
+    custom = root / f"安装 {APP_NAME}"
 
     def install_custom(check=True):
         # NSIS expects /D= last, with the path left unquoted even when it contains spaces.
@@ -133,14 +137,19 @@ def macos(asset, version, root, signed, target):
     # Tauri attaches this project's MIT license to the DMG.
     run("hdiutil", "attach", str(asset), "-mountpoint", str(mount), "-nobrowse", "-readonly",
         input="Y\n", text=True, capture_output=True)
-    installed = root / "安装 CrossPoint Reader.app"
+    app_bundle = f"{APP_NAME}.app"
+    installed = root / f"安装 {app_bundle}"
     try:
-        run("ditto", str(mount / "CrossPoint Reader.app"), str(installed))
+        run("ditto", str(mount / app_bundle), str(installed))
     finally:
         run("hdiutil", "detach", str(mount))
     contents = installed / "Contents"
     with (contents / "Info.plist").open("rb") as file:
-        assert plistlib.load(file)["LSUIElement"] is True
+        info = plistlib.load(file)
+    assert info["LSUIElement"] is True
+    assert info["CFBundleDisplayName"] == APP_NAME
+    icon = contents / "Resources" / info["CFBundleIconFile"]
+    assert icon.read_bytes() == (DESKTOP / "icons" / "icon.icns").read_bytes()
     assert (contents / "Resources" / "licenses" / "rust-dependencies.html").is_file()
     helper = contents / "MacOS" / "crosspoint-reader-mcp"
     architecture = "arm64" if target.startswith("aarch64-") else "x86_64"

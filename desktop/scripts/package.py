@@ -50,8 +50,9 @@ def windows_helper_env(target):
 def package(target, signed, release_tag):
     tray = tomllib.loads((DESKTOP / "Cargo.toml").read_text())["package"]["version"]
     mcp = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    bundle_version = json.loads((DESKTOP / "tauri.conf.json").read_text())["version"]
-    if not tray == mcp == bundle_version or (release_tag and release_tag != f"v{mcp}"):
+    app_config = json.loads((DESKTOP / "tauri.conf.json").read_text(encoding="utf-8"))
+    product_name = app_config["productName"]
+    if not tray == mcp == app_config["version"] or (release_tag and release_tag != f"v{mcp}"):
         raise SystemExit("Tag, tray, MCP and bundle versions must match.")
 
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
@@ -111,12 +112,12 @@ accepted = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD
         cwd=DESKTOP, env=bundle_env)
 
     bundles = target_dir / target / "release" / "bundle" / kind
-    asset_pattern = f"*_{mcp}_*-setup.exe" if windows else f"*_{mcp}_*.dmg"
+    suffix = "-setup.exe" if windows else ".dmg"
+    asset_pattern = f"{product_name}_{mcp}_*{suffix}"
     installers = list(bundles.glob(asset_pattern))
     if len(installers) != 1:
         raise SystemExit(f"Expected one installer in {bundles}, found {installers}")
-    suffix = "-setup.exe" if windows else ".dmg"
-    asset = output / f"CrossPoint-Reader-{mcp}-{target}{suffix}"
+    asset = output / f"{product_name.replace(' ', '-')}-{mcp}-{target}{suffix}"
     shutil.copy2(installers[0], asset)
     if signed and not windows:
         run("xcrun", "notarytool", "submit", str(asset), "--wait",

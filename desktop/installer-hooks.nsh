@@ -16,7 +16,7 @@
     IfSilent 0 +3
       SetErrorLevel 2
       Abort
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Finish any reader operations, disconnect the MCP server from all AI clients, and exit CrossPoint Reader from the tray. Then select Retry." IDRETRY +2
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Finish any reader operations, disconnect the MCP server from all AI clients, and exit ${PRODUCTNAME} from the tray. Then select Retry." IDRETRY +2
       Abort
   ${Loop}
   Pop $4

@@ -71,7 +71,7 @@ catalog! {
     LibraryOrganized => "书库整理已完成",
     Completed => "操作已完成",
     Welcome => "在菜单中选择「连接 AI 工具」，把阅读器添加到你的 AI 客户端。",
-    AlreadyRunning => "CrossPoint Reader 已在运行。你可以在这里查找阅读器，也可以从系统菜单栏或通知区域打开托盘菜单。",
+    AlreadyRunning => "CrossPoint MCP 已在运行。你可以在这里查找阅读器，也可以从系统菜单栏或通知区域打开托盘菜单。",
     Ok => "好",
     Cancel => "取消",
     Close => "关闭",
@@ -89,10 +89,10 @@ catalog! {
     UpdatePrompt => "请先完成操作、断开 AI 客户端的 MCP 会话并退出托盘，再用正式签名的安装包覆盖安装。现在打开下载页？",
     DownloadPageFailed => "无法打开下载页。",
     ProgramLocationUnknown => "无法确定桌面应用的位置。",
-    InstallBeforeCopying => "请先把 CrossPoint Reader 拖到「应用程序」，从那里打开后再复制配置。",
-    HelperMissing => "找不到随附的 MCP 程序，请重新安装 CrossPoint Reader。",
-    HelperInvalid => "随附的 MCP 路径无效，请重新安装 CrossPoint Reader。",
-    HelperNotExecutable => "随附的 MCP 程序无法执行，请重新安装 CrossPoint Reader。",
+    InstallBeforeCopying => "请先把 CrossPoint MCP 拖到「应用程序」，从那里打开后再复制配置。",
+    HelperMissing => "找不到随附的 MCP 程序，请重新安装 CrossPoint MCP。",
+    HelperInvalid => "随附的 MCP 路径无效，请重新安装 CrossPoint MCP。",
+    HelperNotExecutable => "随附的 MCP 程序无法执行，请重新安装 CrossPoint MCP。",
     HelperPathEncoding => "MCP 程序路径包含客户端无法读取的字符。",
     HelperStartFailed => "随附的 MCP 程序未能启动，请从安装位置打开或重新安装。",
     VerifyInstructions => "请在刚才发起操作的会话里，只读检查目标是否存在，并报告大小和可进一步核实的证据。文件存在或大小相同只说明找到了目标。在我确认之前，请等待，避免重传、覆盖、删除或继续写入。",
@@ -114,7 +114,7 @@ pub(super) const PHRASES: Phrases = Phrases {
     recent: |time, title| format!("最近　{time} {title}"),
     diagnostic: |data| {
         diagnostic!(
-            "CrossPoint Reader {version}\n平台 {platform} / {arch}\n已上报 AI 会话 {connected} · 待刷新 {stale}\n当前阶段 {phase}\n最近错误 {error}\n结果时间 {time}",
+            "CrossPoint MCP {version}\n平台 {platform} / {arch}\n已上报 AI 会话 {connected} · 待刷新 {stale}\n当前阶段 {phase}\n最近错误 {error}\n结果时间 {time}",
             data
         )
     },

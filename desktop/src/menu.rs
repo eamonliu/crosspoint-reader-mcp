@@ -1,4 +1,5 @@
 use crate::{
+    config::NAME,
     i18n::{Language, Text},
     updates::Update,
     view::{Action, Icon, View},
@@ -165,7 +166,7 @@ impl Tray {
         let icon = TrayIconBuilder::with_id("crosspoint-reader")
             .icon(icons[0].clone())
             .icon_as_template(cfg!(target_os = "macos"))
-            .tooltip("CrossPoint Reader")
+            .tooltip(NAME)
             .menu(&items)
             .show_menu_on_left_click(true)
             .on_menu_event(|app, event| crate::on_menu(app, event.id().as_ref()))

@@ -1,14 +1,14 @@
-# CrossPoint Reader MCP (Rust)
+# CrossPoint MCP
 
 Manage readers running CrossPoint firmware over Wi-Fi with MCP. The server communicates with MCP clients over standard input and output. It uses the reader's built-in **File Transfer** service to access the SD card and public settings.
 
 ## Desktop tray
 
-Download the installer for your platform from GitHub Releases. On macOS, choose the Apple Silicon or Intel DMG and drag **CrossPoint Reader** into Applications before opening it. On Windows, choose the x64 or ARM64 current-user setup and run it and open **CrossPoint Reader** from Start. The tray application ships with a separate MCP executable. Installed users need neither Rust nor Node.js. [GitHub Releases](https://github.com/eamonliu/crosspoint-reader-mcp/releases)
+Download the installer for your platform from GitHub Releases. On macOS, choose the Apple Silicon or Intel DMG and drag **CrossPoint MCP** into Applications before opening it. On Windows, choose the x64 or ARM64 current-user setup and run it and open **CrossPoint MCP** from Start. The tray application ships with a separate MCP executable. Installed users need neither Rust nor Node.js. [GitHub Releases](https://github.com/eamonliu/crosspoint-reader-mcp/releases)
 
 The tray defaults to English. Choose a language under **Settings → Language**. Options include English, 简体中文, Français, Deutsch, Italiano, Español, 日本語, and 한국어. The change applies immediately and is saved for the next launch.
 
-If the tray icon is hard to reach, open the already-running CrossPoint Reader again from Applications or Start, then select **Find reader** in the dialog. A past check retains the reader name and the last-seen time for up to 24 hours, including across tray restarts.
+If the tray icon is hard to reach, open the already-running CrossPoint MCP again from Applications or Start, then select **Find reader** in the dialog. A past check retains the reader name and the last-seen time for up to 24 hours, including across tray restarts.
 
 1. Open **Connect AI tools → Copy client configuration** in the tray. For Claude Desktop, open the local MCP configuration from Developer settings and merge the `crosspoint-reader-mcp` entry under `mcpServers`. For VS Code, run **MCP: Open User Configuration** and merge the entry under `servers`. Reload the MCP server and check that the tray reports an AI session. In VS Code, use a local session so the executable runs on this computer. Other local stdio clients can enter the copied executable and environment variables with an empty argument list.
 2. Connect the computer and reader to the same local network. On the reader, open **File Transfer → Join a Network** and leave it on that screen. In the tray, choose **Find reader**. If more than one reader is present, paste the selection prompt into the AI chat and select the intended device. If automatic discovery fails, copy the IPv4 address or IPv4:port shown on the reader and choose **Settings → Reader address**. Reload any AI clients with the new configuration. When switching back to automatic discovery, remove their existing `CROSSPIONT_WIFI_ADDRESS` entry. On macOS, if access was denied, check **System Settings → Privacy & Security → Local Network** for both the tray and the AI client.
@@ -16,7 +16,9 @@ If the tray icon is hard to reach, open the already-running CrossPoint Reader ag
 
 The tray's default folders are `~/Library/Application Support/CrossPoint Reader/{uploads,exports,runtime}` on macOS and `%LOCALAPPDATA%\CrossPoint Reader\{uploads,exports,runtime}` on Windows. For an existing MCP configuration, replace only the executable path and add `CROSSPIONT_DESKTOP_STATUS_DIR` from the generated entry. Keep the existing upload and export roots, device address and any explicit `CROSSPIONT_STATE_DIR`. The tray's own folders and manual probe follow the desktop preferences. The AI count includes sessions that enabled desktop status and finished the MCP handshake.
 
-**Upgrade and uninstall.** Finish active operations, disconnect the MCP server in each AI client and exit the tray before upgrading. Install the new package into the existing location. To uninstall, first turn off login launch if enabled, remove the `crosspoint-reader-mcp` entry from each client, then remove the app from Applications or use Windows Installed Apps. The desktop folders, reader archives and setting backups remain available. If you move or rename the macOS app, copy the updated executable path from the tray.
+**Upgrade and uninstall.** Finish active operations, disconnect the MCP server in each AI client and exit the tray before upgrading. Install the new package into the existing location. To uninstall, first turn off login launch if enabled, remove the `crosspoint-reader-mcp` entry from each client, then remove the app from Applications or use Windows Installed Apps. The desktop folders, reader archives and setting backups remain available. If the install path changes, copy the updated executable path from the tray.
+
+When replacing an installation named **CrossPoint Reader**, disable its login launch and remove the old app first. Install **CrossPoint MCP**, then copy the updated MCP executable path from its tray menu. On Windows this also removes the old entry from Installed Apps.
 
 ## Quick start without the tray
 
@@ -108,7 +110,7 @@ cargo install cargo-about --version 0.9.3 --locked --features cli
 python3 desktop/scripts/package.py x86_64-apple-darwin
 ```
 
-Use `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, or `aarch64-pc-windows-msvc` on the corresponding host. Use `python` on Windows. The script stages the helper, generates dependency notices, bundles the installers and checks the installed binaries' architecture, and runs a stdio handshake from the installed path. Installers and checksums are written under `target/desktop-release`. macOS validation bundles use a local ad-hoc signature. Public releases use Developer ID signing and notarization. The Windows installer skips WebView2 setup because the app uses native menus and dialogs and creates no webview.
+Use `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, or `aarch64-pc-windows-msvc` on the corresponding host. Use `python` on Windows. The script stages the helper, generates dependency notices, bundles the installers and checks the installed binaries' architecture, and runs a stdio handshake from the installed path. Installers and checksums are written under `target/desktop-release`. macOS validation bundles use a local ad-hoc signature. Stable releases use Developer ID signing and notarization on macOS and Authenticode signing on Windows. The Windows installer skips WebView2 setup because the app uses native menus and dialogs and creates no webview.
 
 For tagged releases, configure the GitHub Actions `desktop-release` environment with required reviewers and restrict its eligible refs to release tags. Supply the Developer ID certificate, password, signing identity and App Store Connect notary API key, key ID and issuer for macOS. Supply a trusted Windows signing certificate and password for Authenticode. `desktop-release.yml` builds and validates the four packages and creates a release draft. Verify the final signed packages before publishing the draft.
 

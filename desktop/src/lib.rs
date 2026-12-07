@@ -7,7 +7,7 @@ mod probe;
 mod updates;
 mod view;
 
-use config::{NAME, Paths, Preferences};
+use config::{LEGACY_APP_NAME, NAME, Paths, Preferences};
 use crosspoint_desktop_status::{Device, Reachability, now, scan};
 use i18n::{Language, Text};
 use probe::ProbeError;
@@ -66,7 +66,11 @@ pub fn run() {
         }
     }));
     let app = builder
-        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name(LEGACY_APP_NAME)
+                .build(),
+        )
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -128,7 +132,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Could not start CrossPoint Reader");
+        .expect("Could not start CrossPoint MCP");
 
     app.run(|app, event| match event {
         RunEvent::ExitRequested {

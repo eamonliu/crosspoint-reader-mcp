@@ -5,6 +5,6 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>CrossPoint Reader uses your local network to find the reader and check its File Transfer status.</string>
+  <string>CrossPoint MCP uses your local network to find the reader and check its File Transfer status.</string>
 </dict>
 </plist>

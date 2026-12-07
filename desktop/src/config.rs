@@ -13,7 +13,9 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-pub const NAME: &str = "CrossPoint Reader";
+pub const NAME: &str = "CrossPoint MCP";
+// The data directory and login registration use the original name as a persistent key.
+pub const LEGACY_APP_NAME: &str = "CrossPoint Reader";
 const MCP: &str = "crosspoint-reader-mcp";
 const ADDRESS_ENV: &str = "CROSSPIONT_WIFI_ADDRESS";
 
@@ -27,7 +29,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn new(app: &AppHandle) -> tauri::Result<Self> {
-        let root = app.path().local_data_dir()?.join(NAME);
+        let root = app.path().local_data_dir()?.join(LEGACY_APP_NAME);
         Ok(Self {
             uploads: root.join("uploads"),
             exports: root.join("exports"),
@@ -229,7 +231,7 @@ mod tests {
 
     #[test]
     fn formats_host_configuration_and_validates_manual_ipv4() {
-        let program = Path::new(r"C:\应用程序\CrossPoint Reader\crosspoint-reader-mcp.exe");
+        let program = Path::new(r"C:\应用程序\CrossPoint MCP\crosspoint-reader-mcp.exe");
         let paths = Paths {
             uploads: r"C:\本地数据\CrossPoint Reader\uploads".into(),
             exports: r"C:\本地数据\CrossPoint Reader\exports".into(),

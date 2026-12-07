@@ -43,10 +43,7 @@ async fn latest() -> Option<Version> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
-        .user_agent(concat!(
-            "CrossPoint-Reader-Tray/",
-            env!("CARGO_PKG_VERSION")
-        ))
+        .user_agent(concat!("CrossPoint-MCP/", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
     let mut response = client
